@@ -16,19 +16,28 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
 
 * **8-Byte Header:** Contains strictly `width` (`uint32`) and `height` (`uint32`)
 * **Compression Pipeline:**
-  1. Initial RLE
-  2. Paeth Predictor
-  3. Dedicated Black & White RLE
-  4. 2-Types of Grayscale Encoding
-  5. XOR Pass & `zstd`level 9 (`.cimgb`)
+  1. 2D Paeth Spatial Predictor
+  2. Transparency Collapsing (`CIMG_ALPHA_NAUGHT`)
+  3. General RLE & Dedicated Black/White RLE
+  4. 2-Tier Grayscale Encoding (Single-Pixel + Pattern Grouping)
+  5. Sequential XOR Pass & `zstd` Level 9 (`.cimgb`)
 * **Smart Viewer:** Automatically scales images smaller than `100×100` up until both axes exceed `100px` while preserving aspect ratio (e.g., `11×10` → `110×100`).
 
-## Benchmarks (vs. PNG)
+## Benchmarks
 
-| Image Type | Dimensions / Notes | PNG Size | `.cimgb` Size | Reduction |
-| :--- | :--- | :---: | :---: | :---: |
-| **Chess Rook Sprite** | Flat colors & monochrome shading | ~4 KB | **745 B** | **~81.4% smaller** |
-| **Fullscreen Screenshot** | High-entropy desktop capture | 2.06 MB | **1.97 MB** | **~4.4% smaller** |
+### Size:
+
+| Image Type | `.png` Size | `.qoi` Size | `.cimgb` Size | Reduction |
+| :--- | :---: | :---: | :---: | :---: |
+| **Chess Rook Sprite** | ~4 KB | 953 B | **745 B** | **~81.4% smaller than png** |
+| **Fullscreen Screenshot** | 2.06 MB | 2.46 MB | **1.97 MB** | **~4.4% smaller than png** |
+
+### Speed:
+
+| Workload | `.png` (`SDL_image`) | `.qoi` | `.cimgb` |
+| :--- | :---: | :---: | :---: |
+| **8 Chess Sprites (Total)** | 30.88 ms | 0.352 ms | **0.776 ms** |
+| **Fullscreen Screenshot (`5.92 MB` raw)** | — | 10.47 ms (`566 MB/s`) | **72.08 ms (`82 MB/s`)** |
 
 ## Usage (`cimg.exe`)
 
