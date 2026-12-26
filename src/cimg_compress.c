@@ -134,44 +134,87 @@ static void cimg_delta_decode(
     uint8_t channels
 )
 {
-    size_t image_width = (size_t)width;
-    size_t image_height = (size_t)height;
+    size_t w = (size_t)width;
+    size_t h = (size_t)height;
+    size_t stride = w * channels;
 
-    for (size_t y = 0; y < image_height; y++) {
-        for (size_t x = 0; x < image_width; x++) {
-            size_t pixel = y * image_width + x;
+    /* Fast branch-free path for 3-channel RGB (screenshots, opaque images) */
+    if (channels == 3) {
+        /* Top-left pixel (0, 0) */
+        pixels[0] = delta[0];
+        pixels[1] = delta[1];
+        pixels[2] = delta[2];
 
-            if (channels == 4 && is_naught && is_naught[pixel]) {
-                pixels[pixel * 4 + 0] = 0;
-                pixels[pixel * 4 + 1] = 0;
-                pixels[pixel * 4 + 2] = 0;
-                pixels[pixel * 4 + 3] = 0;
+        /* Top row (y = 0, x = 1..w-1): left predictor only */
+        for (size_t x = 1; x < w; x++) {
+            size_t off = x * 3;
+            pixels[off + 0] = (uint8_t)(pixels[off - 3] + delta[off + 0]);
+            pixels[off + 1] = (uint8_t)(pixels[off - 2] + delta[off + 1]);
+            pixels[off + 2] = (uint8_t)(pixels[off - 1] + delta[off + 2]);
+        }
+
+        /* Remaining rows (y = 1..h-1) */
+        for (size_t y = 1; y < h; y++) {
+            size_t row = y * stride;
+            size_t prev_row = row - stride;
+
+            /* Left edge (x = 0): up predictor only */
+            pixels[row + 0] = (uint8_t)(pixels[prev_row + 0] + delta[row + 0]);
+            pixels[row + 1] = (uint8_t)(pixels[prev_row + 1] + delta[row + 1]);
+            pixels[row + 2] = (uint8_t)(pixels[prev_row + 2] + delta[row + 2]);
+
+            /* Interior (x = 1..w-1): zero boundary branches */
+            for (size_t x = 1; x < w; x++) {
+                size_t off = row + x * 3;
+                size_t up_off = prev_row + x * 3;
+
+                pixels[off + 0] = (uint8_t)(
+                    cimg_paeth(pixels[off - 3], pixels[up_off + 0], pixels[up_off - 3]) +
+                    delta[off + 0]
+                );
+                pixels[off + 1] = (uint8_t)(
+                    cimg_paeth(pixels[off - 2], pixels[up_off + 1], pixels[up_off - 2]) +
+                    delta[off + 1]
+                );
+                pixels[off + 2] = (uint8_t)(
+                    cimg_paeth(pixels[off - 1], pixels[up_off + 2], pixels[up_off - 1]) +
+                    delta[off + 2]
+                );
+            }
+        }
+        return;
+    }
+
+    /* 4-channel RGBA path with CIMG_ALPHA_NAUGHT support */
+    for (size_t y = 0; y < h; y++) {
+        for (size_t x = 0; x < w; x++) {
+            size_t p = y * w + x;
+            size_t off = p * 4;
+
+            if (is_naught && is_naught[p]) {
+                pixels[off + 0] = 0;
+                pixels[off + 1] = 0;
+                pixels[off + 2] = 0;
+                pixels[off + 3] = 0;
                 continue;
             }
 
-            for (uint8_t c = 0; c < channels; c++) {
-                uint8_t prediction;
-
+            for (uint8_t c = 0; c < 4; c++) {
+                uint8_t pred;
                 if (x == 0 && y == 0) {
-                    prediction = 0;
+                    pred = 0;
                 } else if (x == 0) {
-                    prediction = cimg_sample_channel(
-                        pixels, (y - 1) * image_width, channels, c);
+                    pred = pixels[off - stride + c];
                 } else if (y == 0) {
-                    prediction = cimg_sample_channel(
-                        pixels, y * image_width + (x - 1), channels, c);
+                    pred = pixels[off - 4 + c];
                 } else {
-                    uint8_t left = cimg_sample_channel(
-                        pixels, y * image_width + (x - 1), channels, c);
-                    uint8_t up = cimg_sample_channel(
-                        pixels, (y - 1) * image_width + x, channels, c);
-                    uint8_t upper_left = cimg_sample_channel(
-                        pixels, (y - 1) * image_width + (x - 1), channels, c);
-                    prediction = cimg_paeth(left, up, upper_left);
+                    pred = cimg_paeth(
+                        pixels[off - 4 + c],
+                        pixels[off - stride + c],
+                        pixels[off - stride - 4 + c]
+                    );
                 }
-
-                pixels[pixel * channels + c] =
-                    (uint8_t)(prediction + delta[pixel * channels + c]);
+                pixels[off + c] = (uint8_t)(pred + delta[off + c]);
             }
         }
     }

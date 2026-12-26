@@ -44,4 +44,6 @@ int cimgb_write(
     const CIMGImage *image
 );
 
+CIMGImage *cimgb_read(const char *filename);
+
 #endif

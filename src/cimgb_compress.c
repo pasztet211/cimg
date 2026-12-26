@@ -2,6 +2,7 @@
 
 #include <zstd.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 
 static int cimgb_xor_compress(
@@ -28,29 +29,20 @@ static int cimgb_xor_compress(
     return 1;
 }
 
-static int cimgb_xor_decompress(
-    const uint8_t *input,
-    size_t size,
-    uint8_t *output
+static void cimgb_xor_decompress_inplace(
+    uint8_t *data,
+    size_t size
 )
 {
-    if (!input || !output) {
-        return 0;
+    if (!data || size <= 1) {
+        return;
     }
-
-    if (size == 0) {
-        return 1;
-    }
-
-    output[0] = input[0];
 
     for (size_t i = 1; i < size; i++) {
-        output[i] =
-            input[i] ^ output[i - 1];
+        data[i] ^= data[i - 1];
     }
-
-    return 1;
 }
+
 
 int cimgb_compress(
     const uint8_t *input,
@@ -152,10 +144,6 @@ int cimgb_decompress(
         return 1;
     }
 
-    /*
-     * Find original XOR-stream size.
-     */
-
     unsigned long long original_size =
         ZSTD_getFrameContentSize(
             input,
@@ -170,56 +158,28 @@ int cimgb_decompress(
         return 0;
     }
 
-    /*
-     * ZSTD stage
-     */
-
-    uint8_t *xor_data =
-        malloc((size_t)original_size);
-
-    if (!xor_data) {
+    /* Single buffer: ZSTD decompresses into it, then XOR reverses in-place */
+    uint8_t *buffer = malloc((size_t)original_size);
+    if (!buffer) {
         return 0;
     }
 
     size_t decompressed_size =
         ZSTD_decompress(
-            xor_data,
+            buffer,
             (size_t)original_size,
             input,
             input_size
         );
 
     if (ZSTD_isError(decompressed_size)) {
-        free(xor_data);
+        free(buffer);
         return 0;
     }
 
-    /*
-     * XOR reverse stage
-     */
+    cimgb_xor_decompress_inplace(buffer, decompressed_size);
 
-    uint8_t *decompressed =
-        malloc(decompressed_size);
-
-    if (!decompressed) {
-        free(xor_data);
-        return 0;
-    }
-
-    if (!cimgb_xor_decompress(
-            xor_data,
-            decompressed_size,
-            decompressed
-        )) {
-
-        free(xor_data);
-        free(decompressed);
-        return 0;
-    }
-
-    free(xor_data);
-
-    output->data = decompressed;
+    output->data = buffer;
     output->size = decompressed_size;
 
     return 1;

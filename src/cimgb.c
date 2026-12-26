@@ -683,3 +683,553 @@ int cimgb_decode(
 
     return 1;
 }
+
+static inline uint8_t cimgb_paeth_fast(uint8_t a, uint8_t b, uint8_t c)
+{
+    int p = (int)a + (int)b - (int)c;
+    int pa = abs(p - (int)a);
+    int pb = abs(p - (int)b);
+    int pc = abs(p - (int)c);
+
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+}
+
+static inline int cimgb_match(
+    const uint8_t *buf,
+    size_t size,
+    size_t pos,
+    uint8_t marker
+)
+{
+    return (pos + 1 < size &&
+            buf[pos] == CIMGB_ESCAPE &&
+            buf[pos + 1] == marker);
+}
+
+static inline int cimgb_read_u8(
+    const uint8_t *buf,
+    size_t size,
+    size_t *pos,
+    uint8_t *out
+)
+{
+    if (*pos >= size) return 0;
+
+    uint8_t b = buf[(*pos)++];
+    if (b != CIMGB_ESCAPE) {
+        *out = b;
+        return 1;
+    }
+
+    if (*pos >= size) return 0;
+    if (buf[(*pos)++] == CIMGB_ESCAPE) {
+        *out = 255;
+        return 1;
+    }
+
+    return 0;
+}
+
+static int cimgb_read_u24_count(
+    const uint8_t *buf,
+    size_t size,
+    size_t *pos,
+    uint8_t end_marker,
+    uint32_t *count_out
+)
+{
+    uint32_t count = 0;
+    size_t n = 0;
+
+    while (*pos < size && !cimgb_match(buf, size, *pos, end_marker)) {
+        uint8_t b;
+        if (n >= 3 || !cimgb_read_u8(buf, size, pos, &b)) return 0;
+        count = (count << 8) | b;
+        n++;
+    }
+
+    if (n == 0 || !cimgb_match(buf, size, *pos, end_marker)) return 0;
+
+    *pos += 2;
+    *count_out = count;
+    return 1;
+}
+
+static int cimgb_expand_u8_patterns(
+    const uint8_t *src,
+    size_t src_size,
+    uint8_t channels,
+    const uint8_t **out_buf,
+    size_t *out_size,
+    uint8_t **owned_buf
+)
+{
+    *owned_buf = NULL;
+
+    int has_pat = 0;
+    for (size_t i = 0; i < src_size; i++) {
+        if (src[i] == CIMGB_ESCAPE) {
+            if (i + 1 >= src_size) return 0;
+            if (src[i + 1] == CIMGB_PATTERN_START) {
+                has_pat = 1;
+                break;
+            }
+            i++;
+        }
+    }
+
+    if (!has_pat) {
+        *out_buf = src;
+        *out_size = src_size;
+        return 1;
+    }
+
+    size_t cap = src_size * 3 + 64;
+    uint8_t *buf = malloc(cap);
+    if (!buf) return 0;
+
+    size_t len = 0;
+    size_t i = 0;
+
+    while (i < src_size) {
+        if (!cimgb_match(src, src_size, i, CIMGB_PATTERN_START)) {
+            if (src[i] == CIMGB_ESCAPE) {
+                if (i + 1 >= src_size) { free(buf); return 0; }
+                if (len + 2 > cap) {
+                    cap *= 2;
+                    uint8_t *tmp = realloc(buf, cap);
+                    if (!tmp) { free(buf); return 0; }
+                    buf = tmp;
+                }
+                buf[len++] = src[i++];
+                buf[len++] = src[i++];
+            } else {
+                if (len + 1 > cap) {
+                    cap *= 2;
+                    uint8_t *tmp = realloc(buf, cap);
+                    if (!tmp) { free(buf); return 0; }
+                    buf = tmp;
+                }
+                buf[len++] = src[i++];
+            }
+            continue;
+        }
+
+        /* Skip CIMGB_PATTERN_START */
+        i += 2;
+
+        while (i < src_size) {
+            if (cimgb_match(src, src_size, i, CIMGB_PATTERN_END)) {
+                i += 2;
+                break;
+            }
+
+            if (cimgb_match(src, src_size, i, CIMGB_REPEAT_MARKER) ||
+                cimgb_match(src, src_size, i, CIMGB_BLACK_RLE_START) ||
+                cimgb_match(src, src_size, i, CIMGB_WHITE_RLE_START)) {
+
+                uint8_t marker = src[i + 1];
+                uint8_t end_marker =
+                    (marker == CIMGB_REPEAT_MARKER) ? CIMGB_COUNTER_END_MARKER :
+                    (marker == CIMGB_BLACK_RLE_START) ? CIMGB_BLACK_RLE_END :
+                    CIMGB_WHITE_RLE_END;
+
+                if (len + 2 > cap) {
+                    cap *= 2;
+                    uint8_t *tmp = realloc(buf, cap);
+                    if (!tmp) { free(buf); return 0; }
+                    buf = tmp;
+                }
+                buf[len++] = src[i++];
+                buf[len++] = src[i++];
+
+                while (i < src_size) {
+                    if (cimgb_match(src, src_size, i, end_marker)) {
+                        if (len + 2 > cap) {
+                            cap *= 2;
+                            uint8_t *tmp = realloc(buf, cap);
+                            if (!tmp) { free(buf); return 0; }
+                            buf = tmp;
+                        }
+                        buf[len++] = src[i++];
+                        buf[len++] = src[i++];
+                        break;
+                    }
+                    if (src[i] == CIMGB_ESCAPE) {
+                        if (i + 1 >= src_size) { free(buf); return 0; }
+                        if (len + 2 > cap) {
+                            cap *= 2;
+                            uint8_t *tmp = realloc(buf, cap);
+                            if (!tmp) { free(buf); return 0; }
+                            buf = tmp;
+                        }
+                        buf[len++] = src[i++];
+                        buf[len++] = src[i++];
+                    } else {
+                        if (len + 1 > cap) {
+                            cap *= 2;
+                            uint8_t *tmp = realloc(buf, cap);
+                            if (!tmp) { free(buf); return 0; }
+                            buf = tmp;
+                        }
+                        buf[len++] = src[i++];
+                    }
+                }
+                continue;
+            }
+
+            /* Copy grayscale value byte (1 or 2 bytes if escaped 0xFF) */
+            if (src[i] == CIMGB_ESCAPE) {
+                if (i + 1 >= src_size) { free(buf); return 0; }
+                if (len + 4 > cap) {
+                    cap *= 2;
+                    uint8_t *tmp = realloc(buf, cap);
+                    if (!tmp) { free(buf); return 0; }
+                    buf = tmp;
+                }
+                buf[len++] = src[i++];
+                buf[len++] = src[i++];
+            } else {
+                if (len + 3 > cap) {
+                    cap *= 2;
+                    uint8_t *tmp = realloc(buf, cap);
+                    if (!tmp) { free(buf); return 0; }
+                    buf = tmp;
+                }
+                buf[len++] = src[i++];
+            }
+
+            /* Insert implicit CIMGB_GRAYSCALE_MARKER */
+            buf[len++] = CIMGB_ESCAPE;
+            buf[len++] = CIMGB_GRAYSCALE_MARKER;
+
+            /* If RGBA, also copy the alpha byte (1 or 2 bytes if escaped 0xFF) */
+            if (channels == 4 && i < src_size) {
+                if (src[i] == CIMGB_ESCAPE) {
+                    if (i + 1 >= src_size) { free(buf); return 0; }
+                    if (len + 2 > cap) {
+                        cap *= 2;
+                        uint8_t *tmp = realloc(buf, cap);
+                        if (!tmp) { free(buf); return 0; }
+                        buf = tmp;
+                    }
+                    buf[len++] = src[i++];
+                    buf[len++] = src[i++];
+                } else {
+                    if (len + 1 > cap) {
+                        cap *= 2;
+                        uint8_t *tmp = realloc(buf, cap);
+                        if (!tmp) { free(buf); return 0; }
+                        buf = tmp;
+                    }
+                    buf[len++] = src[i++];
+                }
+            }
+        }
+    }
+
+    *out_buf = buf;
+    *out_size = len;
+    *owned_buf = buf;
+    return 1;
+}
+
+CIMGImage *cimgb_read(const char *filename)
+{
+    if (!filename) return NULL;
+
+    FILE *file = fopen(filename, "rb");
+    if (!file) return NULL;
+
+    uint8_t header[9];
+    if (fread(header, 1, 9, file) != 9) {
+        fclose(file);
+        return NULL;
+    }
+
+    uint32_t width =
+        ((uint32_t)header[0] << 24) |
+        ((uint32_t)header[1] << 16) |
+        ((uint32_t)header[2] << 8) |
+        header[3];
+
+    uint32_t height =
+        ((uint32_t)header[4] << 24) |
+        ((uint32_t)header[5] << 16) |
+        ((uint32_t)header[6] << 8) |
+        header[7];
+
+    uint8_t channels = header[8];
+
+    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
+        fclose(file);
+        return NULL;
+    }
+
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+
+    long file_size = ftell(file);
+    if (file_size < 9 || fseek(file, 9, SEEK_SET) != 0) {
+        fclose(file);
+        return NULL;
+    }
+
+    size_t payload_size = (size_t)file_size - 9;
+    uint8_t *payload = malloc(payload_size);
+    if (payload_size > 0 && !payload) {
+        fclose(file);
+        return NULL;
+    }
+
+    if (payload_size > 0 && fread(payload, 1, payload_size, file) != payload_size) {
+        free(payload);
+        fclose(file);
+        return NULL;
+    }
+    fclose(file);
+
+    cimgb_data decompressed = {0};
+    if (!cimgb_decompress(payload, payload_size, &decompressed)) {
+        decompressed.data = payload;
+        decompressed.size = payload_size;
+    } else {
+        free(payload);
+    }
+
+    /* Solid image fast fallback */
+    if (cimgb_match(decompressed.data, decompressed.size, 0, CIMGB_REPEAT_MARKER)) {
+        cimgb_data_free(&decompressed);
+        cimg_data symbols = {0};
+        if (!cimgb_decode(filename, &symbols)) return NULL;
+        cimg_data sub = { .data = symbols.data + 9, .size = symbols.size - 9 };
+        CIMGImage *solid = cimg_decompress(&sub, width, height, channels);
+        free(symbols.data);
+        return solid;
+    }
+
+    const uint8_t *stream = NULL;
+    size_t stream_size = 0;
+    uint8_t *owned_stream = NULL;
+
+    if (!cimgb_expand_u8_patterns(
+            decompressed.data, decompressed.size, channels,
+            &stream, &stream_size, &owned_stream)) {
+        cimgb_data_free(&decompressed);
+        return NULL;
+    }
+
+    size_t pixel_count = (size_t)width * (size_t)height;
+    size_t pixel_bytes = pixel_count * channels;
+
+    CIMGImage *image = malloc(sizeof(CIMGImage));
+    uint8_t *delta = malloc(pixel_bytes);
+    uint8_t *is_naught = (channels == 4) ? calloc(pixel_count, 1) : NULL;
+
+    if (!image || !delta || (channels == 4 && !is_naught)) {
+        free(is_naught);
+        free(delta);
+        free(image);
+        free(owned_stream);
+        cimgb_data_free(&decompressed);
+        return NULL;
+    }
+
+    image->width = width;
+    image->height = height;
+    image->channels = channels;
+    image->pixels = malloc(pixel_bytes);
+
+    if (!image->pixels) {
+        free(is_naught);
+        free(delta);
+        free(image);
+        free(owned_stream);
+        cimgb_data_free(&decompressed);
+        return NULL;
+    }
+
+    size_t pos = 0;
+    size_t out_pixel = 0;
+
+    while (pos < stream_size) {
+        if (cimgb_match(stream, stream_size, pos, CIMGB_BLACK_RLE_START) ||
+            cimgb_match(stream, stream_size, pos, CIMGB_WHITE_RLE_START)) {
+
+            uint8_t start_m = stream[pos + 1];
+            uint8_t end_m = (start_m == CIMGB_BLACK_RLE_START)
+                ? CIMGB_BLACK_RLE_END
+                : CIMGB_WHITE_RLE_END;
+
+            pos += 2;
+            uint32_t repeat_count = 0;
+            if (!cimgb_read_u24_count(stream, stream_size, &pos, end_m, &repeat_count)) {
+                goto fail;
+            }
+
+            size_t total = (size_t)repeat_count + 1;
+            if (total > pixel_count - out_pixel) goto fail;
+
+            uint8_t val = (start_m == CIMGB_BLACK_RLE_START) ? 0 : 255;
+            for (size_t i = 0; i < total; i++) {
+                delta[out_pixel * channels + 0] = val;
+                delta[out_pixel * channels + 1] = val;
+                delta[out_pixel * channels + 2] = val;
+                if (channels == 4) delta[out_pixel * 4 + 3] = 0;
+                out_pixel++;
+            }
+            continue;
+        }
+
+        uint8_t pixel[4] = {0};
+        uint8_t pixel_is_naught = 0;
+
+        if (channels == 4 && cimgb_match(stream, stream_size, pos, CIMGB_ALPHA_NAUGHT)) {
+            pixel_is_naught = 1;
+            pos += 2;
+        } else {
+            if (!cimgb_read_u8(stream, stream_size, &pos, &pixel[0])) goto fail;
+
+            if (cimgb_match(stream, stream_size, pos, CIMGB_GRAYSCALE_MARKER)) {
+                pos += 2;
+                pixel[1] = pixel[0];
+                pixel[2] = pixel[0];
+                if (channels == 4 && !cimgb_read_u8(stream, stream_size, &pos, &pixel[3])) {
+                    goto fail;
+                }
+            } else {
+                for (uint8_t c = 1; c < channels; c++) {
+                    if (!cimgb_read_u8(stream, stream_size, &pos, &pixel[c])) goto fail;
+                }
+            }
+        }
+
+        if (out_pixel >= pixel_count) goto fail;
+
+        for (uint8_t c = 0; c < channels; c++) {
+            delta[out_pixel * channels + c] = pixel[c];
+        }
+        if (is_naught) is_naught[out_pixel] = pixel_is_naught;
+        out_pixel++;
+
+        if (cimgb_match(stream, stream_size, pos, CIMGB_REPEAT_MARKER)) {
+            pos += 2;
+            uint32_t repeat_count = 0;
+            if (!cimgb_read_u24_count(
+                    stream, stream_size, &pos,
+                    CIMGB_COUNTER_END_MARKER, &repeat_count)) {
+                goto fail;
+            }
+
+            if ((size_t)repeat_count > pixel_count - out_pixel) goto fail;
+
+            for (uint32_t i = 0; i < repeat_count; i++) {
+                for (uint8_t c = 0; c < channels; c++) {
+                    delta[out_pixel * channels + c] = pixel[c];
+                }
+                if (is_naught) is_naught[out_pixel] = pixel_is_naught;
+                out_pixel++;
+            }
+        }
+    }
+
+    if (out_pixel != pixel_count) goto fail;
+
+    /* Fast hoisted Paeth reconstruction */
+    size_t w = (size_t)width;
+    size_t h = (size_t)height;
+    size_t stride = w * channels;
+    uint8_t *dst = image->pixels;
+
+    if (channels == 3) {
+        dst[0] = delta[0];
+        dst[1] = delta[1];
+        dst[2] = delta[2];
+
+        for (size_t x = 1; x < w; x++) {
+            size_t off = x * 3;
+            dst[off + 0] = (uint8_t)(dst[off - 3] + delta[off + 0]);
+            dst[off + 1] = (uint8_t)(dst[off - 2] + delta[off + 1]);
+            dst[off + 2] = (uint8_t)(dst[off - 1] + delta[off + 2]);
+        }
+
+        for (size_t y = 1; y < h; y++) {
+            size_t row = y * stride;
+            size_t prev_row = row - stride;
+
+            dst[row + 0] = (uint8_t)(dst[prev_row + 0] + delta[row + 0]);
+            dst[row + 1] = (uint8_t)(dst[prev_row + 1] + delta[row + 1]);
+            dst[row + 2] = (uint8_t)(dst[prev_row + 2] + delta[row + 2]);
+
+            for (size_t x = 1; x < w; x++) {
+                size_t off = row + x * 3;
+                size_t up_off = prev_row + x * 3;
+
+                dst[off + 0] = (uint8_t)(
+                    cimgb_paeth_fast(dst[off - 3], dst[up_off + 0], dst[up_off - 3]) +
+                    delta[off + 0]
+                );
+                dst[off + 1] = (uint8_t)(
+                    cimgb_paeth_fast(dst[off - 2], dst[up_off + 1], dst[up_off - 2]) +
+                    delta[off + 1]
+                );
+                dst[off + 2] = (uint8_t)(
+                    cimgb_paeth_fast(dst[off - 1], dst[up_off + 2], dst[up_off - 1]) +
+                    delta[off + 2]
+                );
+            }
+        }
+    } else {
+        for (size_t y = 0; y < h; y++) {
+            for (size_t x = 0; x < w; x++) {
+                size_t p = y * w + x;
+                size_t off = p * 4;
+
+                if (is_naught && is_naught[p]) {
+                    dst[off + 0] = 0;
+                    dst[off + 1] = 0;
+                    dst[off + 2] = 0;
+                    dst[off + 3] = 0;
+                    continue;
+                }
+
+                for (uint8_t c = 0; c < 4; c++) {
+                    uint8_t pred;
+                    if (x == 0 && y == 0) {
+                        pred = 0;
+                    } else if (x == 0) {
+                        pred = dst[off - stride + c];
+                    } else if (y == 0) {
+                        pred = dst[off - 4 + c];
+                    } else {
+                        pred = cimgb_paeth_fast(
+                            dst[off - 4 + c],
+                            dst[off - stride + c],
+                            dst[off - stride - 4 + c]
+                        );
+                    }
+                    dst[off + c] = (uint8_t)(pred + delta[off + c]);
+                }
+            }
+        }
+    }
+
+    free(is_naught);
+    free(delta);
+    free(owned_stream);
+    cimgb_data_free(&decompressed);
+    return image;
+
+fail:
+    free(is_naught);
+    free(delta);
+    free(image->pixels);
+    free(image);
+    free(owned_stream);
+    cimgb_data_free(&decompressed);
+    return NULL;
+}

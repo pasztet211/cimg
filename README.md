@@ -27,7 +27,7 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
 
 | Image Type | Dimensions / Notes | PNG Size | `.cimgb` Size | Reduction |
 | :--- | :--- | :---: | :---: | :---: |
-| **Chess Rook Sprite** | Flat colors & monochrome shading | ~20 KB | **~347 B** | **~98.2% smaller** |
+| **Chess Rook Sprite** | Flat colors & monochrome shading | ~4 KB | **745 B** | **~81.4% smaller** |
 | **Fullscreen Screenshot** | High-entropy desktop capture | 2.06 MB | **1.97 MB** | **~4.4% smaller** |
 
 ## Usage (`cimg.exe`)

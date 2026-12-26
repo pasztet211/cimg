@@ -76,137 +76,27 @@ int main(int argc, char **argv)
             return 0;
         }
 
-        printf("Reading CIMG...\n");
-
-        CIMGImage *image =
-            cimg_read(input_path);
-
-        if (!image) {
-            printf("ERROR: failed to read CIMG\n");
-            return 1;
-        }
-
-        printf(
-            "Loaded image: %u x %u\n",
-            image->width,
-            image->height
-        );
-
-        printf("Rendering...\n");
-
-        cimg_render(image);
-
-        cimg_free(image);
-
-        return 0;
-    }
-        if (extension &&
-        strcmp(extension, ".cimgb") == 0) {
-
-        if (argc >= 3 &&
-            strcmp(argv[2], "--cimg") == 0) {
-
-            char output_path[1024];
-
-            snprintf(
-                output_path,
-                sizeof(output_path),
-                "%.*s.cimg",
-                (int)(extension - input_path),
-                input_path
-            );
-
-            printf("Converting CIMGB to CIMG...\n");
-
-            cimg_data data = {0};
-
-            if (!cimgb_decode(input_path, &data)) {
-                printf("ERROR: failed to decode CIMGB\n");
-                return 1;
-            }
-
-            if (!cimg_write_data(output_path, &data)) {
-                printf("ERROR: failed to write CIMG\n");
-                free(data.data);
-                return 1;
-            }
-
-            free(data.data);
-            printf("CIMG written successfully.\n");
-            return 0;
-        }
-
         printf("Reading CIMGB...\n");
 
-        cimg_data data = {0};
+        CIMGImage *image =
+            cimgb_read(input_path);
 
-        if (!cimgb_decode(input_path, &data)) {
-            printf("ERROR: failed to decode CIMGB\n");
+        if (!image) {
+            printf("ERROR: failed to read CIMGB\n");
             return 1;
         }
-
-        if (data.size < 9) {
-            printf("ERROR: invalid CIMGB file\n");
-            free(data.data);
-            return 1;
-        }
-
-        uint8_t header[9];
-
-        for (size_t i = 0; i < 9; i++) {
-            if (!cimg_decode_character(&data.data[i], &header[i])) {
-                printf("ERROR: invalid CIMGB header byte %zu\n", i);
-                free(data.data);
-                return 1;
-            }
-        }
-
-        uint32_t width =
-            ((uint32_t)header[0] << 24) |
-            ((uint32_t)header[1] << 16) |
-            ((uint32_t)header[2] << 8) |
-            header[3];
-
-        uint32_t height =
-            ((uint32_t)header[4] << 24) |
-            ((uint32_t)header[5] << 16) |
-            ((uint32_t)header[6] << 8) |
-            header[7];
-
-        uint8_t channels = header[8];
-
-        if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
-            printf("ERROR: invalid CIMGB dimensions or channels\n");
-            free(data.data);
-            return 1;
-        }
-
-        cimg_data compressed = {
-            .data = &data.data[9],
-            .size = data.size - 9
-        };
 
         printf(
             "CIMGB dimensions: %u x %u (%u channels)\n",
-            width,
-            height,
-            channels
+            image->width,
+            image->height,
+            image->channels
         );
-
-        CIMGImage *image =
-            cimg_decompress(&compressed, width, height, channels);
-
-        if (!image) {
-            printf("ERROR: failed to decompress CIMGB\n");
-            free(data.data);
-            return 1;
-        }
 
         printf("Rendering...\n");
         cimg_render(image);
 
         cimg_free(image);
-        free(data.data);
         return 0;
     }
     /*

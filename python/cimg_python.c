@@ -246,7 +246,7 @@ static int cimgb_init(
     }
 
     self->image =
-        cimgb_load_image(filename);
+        cimgb_read(filename);
 
     if (!self->image) {
         free(self->filename);

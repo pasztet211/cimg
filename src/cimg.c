@@ -184,17 +184,37 @@ int cimg_encode_byte(
     return 1;
 }
 
-int cimg_decode_character(const uint32_t *character, uint8_t *value)
+int cimg_decode_character(
+    const uint32_t *character,
+    uint8_t *value
+)
 {
-    for (size_t i = 0; i < CIMG_ALPHABET_SIZE; i++) {
-        if (cimg_alphabet[i] == *character) {
-            *value = (uint8_t)i;
-            return 1;
-        }
+    static int16_t lut[0x0143];
+    static int initialized = 0;
+
+    if (!character || !value) {
+        return 0;
     }
 
-    return 0;
+    if (!initialized) {
+        for (size_t i = 0; i < 0x0143; i++) {
+            lut[i] = -1;
+        }
+        for (size_t i = 0; i < 256; i++) {
+            lut[cimg_alphabet[i]] = (int16_t)i;
+        }
+        initialized = 1;
+    }
+
+    uint32_t ch = *character;
+    if (ch >= 0x0143 || lut[ch] < 0) {
+        return 0;
+    }
+
+    *value = (uint8_t)lut[ch];
+    return 1;
 }
+
 
 int cimg_encode(
     const uint8_t *input,
