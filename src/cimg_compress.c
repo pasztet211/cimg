@@ -249,7 +249,7 @@ static int cimg_compress_patterns(
         return 1;
     }
 
-    size_t max_size = (*data)->size;
+    size_t max_size = (*data)->size * 2;
     uint32_t *compressed =
         malloc(max_size * sizeof(uint32_t));
 
@@ -406,6 +406,7 @@ static int cimg_compress_patterns(
 
     return 1;
 }
+
 static int cimg_decompress_patterns(
     const cimg_data *input,
     cimg_data *output

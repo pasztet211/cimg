@@ -304,17 +304,18 @@ int main(int argc, char **argv)
     );
 
     /*
-    * PNG -> CIMGB
-    */
+     * PNG -> CIMGB
+     */
 
     if (argc >= 3 &&
         strcmp(argv[2], "--cimgb") == 0) {
 
         size_t output_length =
-            input_length + 6;
+            input_length + 7; /* ".cimgb" (6) + '\0' (1) */
 
         char *output_path =
             malloc(output_length);
+
 
         if (!output_path) {
             printf(
@@ -375,7 +376,7 @@ int main(int argc, char **argv)
     */
 
     size_t output_length =
-        input_length + 5;
+        input_length + 6; /* ".cimg" (5) + '\0' (1) */
 
     char *output_path =
         malloc(output_length);

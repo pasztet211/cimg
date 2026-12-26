@@ -10,7 +10,7 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
 !!!,!!!+ņł!Ń/Ņ"ł!Ń3Ņ"!"ł!Ń&Ņ"!ł"Ń"Ņł!Ń/Ņ"!ł!ł"Ń"Ņł!Ń-Ņ"!Ń"Ņ"!Ń$Ņ"ł!ł!Ń)ŅŇ
 ```
 
-* **`.cimgb` (Closed / Binary):** The exact same stream passed through **XOR + zlib** into raw bytes for maximum compression.
+* **`.cimgb` (Closed / Binary):** The exact same stream passed through **XOR + zstd(level 9)** into raw bytes.
 
 ## Architecture & Pipeline
 
@@ -20,7 +20,7 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
   2. Paeth Predictor
   3. Dedicated Black & White RLE
   4. 2-Types of Grayscale Encoding
-  5. XOR Pass & `zlib` DEFLATE (`.cimgb`)
+  5. XOR Pass & `zstd`level 9 (`.cimgb`)
 * **Smart Viewer:** Automatically scales images smaller than `100×100` up until both axes exceed `100px` while preserving aspect ratio (e.g., `11×10` → `110×100`).
 
 ## Benchmarks (vs. PNG)

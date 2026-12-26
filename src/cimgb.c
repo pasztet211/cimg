@@ -21,55 +21,97 @@ static int cimgb_encode_symbols(
     cimgb_data *output
 )
 {
-    FILE *file = tmpfile();
-
-    if (!file) {
+    if (!output) {
         return 0;
     }
 
+    output->data = NULL;
+    output->size = 0;
+
+    if (!symbols && symbol_count != 0) {
+        return 0;
+    }
+
+    if (symbol_count == 0) {
+        return 1;
+    }
+
+    /* Worst case: every symbol is escaped (2 bytes per symbol) */
+    uint8_t *bytes = malloc(symbol_count * 2);
+    if (!bytes) {
+        return 0;
+    }
+
+    size_t pos = 0;
+
     for (size_t i = 0; i < symbol_count; i++) {
-        if (!cimgb_write_character(file, symbols[i])) {
-            fclose(file);
+        uint32_t ch = symbols[i];
+
+        switch (ch) {
+            case CIMG_REPEAT_MARKER:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_REPEAT_MARKER;
+                continue;
+
+            case CIMG_GRAYSCALE_MARKER:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_GRAYSCALE_MARKER;
+                continue;
+
+            case CIMG_COUNTER_END_MARKER:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_COUNTER_END_MARKER;
+                continue;
+
+            case CIMG_PATTERN_START:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_PATTERN_START;
+                continue;
+
+            case CIMG_PATTERN_END:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_PATTERN_END;
+                continue;
+
+            case CIMG_BLACK_RLE_START:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_BLACK_RLE_START;
+                continue;
+
+            case CIMG_BLACK_RLE_END:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_BLACK_RLE_END;
+                continue;
+
+            case CIMG_WHITE_RLE_START:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_WHITE_RLE_START;
+                continue;
+
+            case CIMG_WHITE_RLE_END:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_WHITE_RLE_END;
+                continue;
+        }
+
+        uint8_t value;
+        if (!cimg_decode_character(&ch, &value)) {
+            free(bytes);
             return 0;
+        }
+
+        if (value == CIMGB_ESCAPE) {
+            bytes[pos++] = CIMGB_ESCAPE;
+            bytes[pos++] = CIMGB_ESCAPE;
+        } else {
+            bytes[pos++] = value;
         }
     }
 
-    long file_size;
+    output->data = bytes;
+    output->size = pos;
 
-    if (fseek(file, 0, SEEK_END) != 0 ||
-        (file_size = ftell(file)) < 0 ||
-        fseek(file, 0, SEEK_SET) != 0) {
-
-        fclose(file);
-        return 0;
-    }
-
-    uint8_t *bytes = malloc((size_t)file_size);
-
-    if (file_size > 0 && !bytes) {
-        fclose(file);
-        return 0;
-    }
-
-    if (file_size > 0 &&
-        fread(bytes, 1, (size_t)file_size, file) !=
-            (size_t)file_size) {
-
-        free(bytes);
-        fclose(file);
-        return 0;
-    }
-
-    fclose(file);
-
-    int result = cimgb_compress(
-        bytes,
-        (size_t)file_size,
-        output
-    );
-
-    free(bytes);
-    return result;
+    return 1;
 }
 
 static int cimgb_decode_symbols(
@@ -78,106 +120,87 @@ static int cimgb_decode_symbols(
     cimg_data *output
 )
 {
-    cimgb_data decompressed = {0};
-
-    if (!cimgb_decompress(
-            bytes,
-            byte_count,
-            &decompressed
-        )) {
-
+    if (!output) {
         return 0;
     }
 
-    FILE *file = tmpfile();
+    output->data = NULL;
+    output->size = 0;
 
-    if (!file) {
-        cimgb_data_free(&decompressed);
+    if (!bytes && byte_count != 0) {
         return 0;
     }
 
-    if (decompressed.size > 0 &&
-        fwrite(
-            decompressed.data,
-            1,
-            decompressed.size,
-            file
-        ) != decompressed.size) {
-
-        fclose(file);
-        cimgb_data_free(&decompressed);
-        return 0;
+    if (byte_count == 0) {
+        return 1;
     }
 
-    rewind(file);
-
-    size_t capacity = 1024;
-    uint32_t *symbols = malloc(
-        capacity * sizeof(uint32_t)
-    );
-
+    /* Upper bound: at most 1 symbol per byte */
+    uint32_t *symbols = malloc(byte_count * sizeof(uint32_t));
     if (!symbols) {
-        fclose(file);
-        cimgb_data_free(&decompressed);
         return 0;
     }
 
     size_t symbol_count = 0;
+    size_t pos = 0;
 
-    while (1) {
-        long position = ftell(file);
+    while (pos < byte_count) {
+        uint8_t value = bytes[pos++];
 
-        if (position < 0 ||
-            (size_t)position == decompressed.size) {
-            break;
+        if (value != CIMGB_ESCAPE) {
+            symbols[symbol_count++] = cimg_alphabet[value];
+            continue;
         }
 
-        if ((size_t)position > decompressed.size) {
+        if (pos >= byte_count) {
             free(symbols);
-            fclose(file);
-            cimgb_data_free(&decompressed);
             return 0;
         }
 
-        uint32_t character;
+        uint8_t esc = bytes[pos++];
 
-        if (!cimgb_read_character(
-                file,
-                &character
-            )) {
-
-            free(symbols);
-            fclose(file);
-            cimgb_data_free(&decompressed);
-            return 0;
+        if (esc == CIMGB_ESCAPE) {
+            symbols[symbol_count++] = cimg_alphabet[255];
+            continue;
         }
 
-        if (symbol_count >= capacity) {
-            capacity *= 2;
-
-            uint32_t *new_symbols = realloc(
-                symbols,
-                capacity * sizeof(uint32_t)
-            );
-
-            if (!new_symbols) {
+        switch (esc) {
+            case CIMGB_REPEAT_MARKER:
+                symbols[symbol_count++] = CIMG_REPEAT_MARKER;
+                break;
+            case CIMGB_GRAYSCALE_MARKER:
+                symbols[symbol_count++] = CIMG_GRAYSCALE_MARKER;
+                break;
+            case CIMGB_COUNTER_END_MARKER:
+                symbols[symbol_count++] = CIMG_COUNTER_END_MARKER;
+                break;
+            case CIMGB_PATTERN_START:
+                symbols[symbol_count++] = CIMG_PATTERN_START;
+                break;
+            case CIMGB_PATTERN_END:
+                symbols[symbol_count++] = CIMG_PATTERN_END;
+                break;
+            case CIMGB_BLACK_RLE_START:
+                symbols[symbol_count++] = CIMG_BLACK_RLE_START;
+                break;
+            case CIMGB_BLACK_RLE_END:
+                symbols[symbol_count++] = CIMG_BLACK_RLE_END;
+                break;
+            case CIMGB_WHITE_RLE_START:
+                symbols[symbol_count++] = CIMG_WHITE_RLE_START;
+                break;
+            case CIMGB_WHITE_RLE_END:
+                symbols[symbol_count++] = CIMG_WHITE_RLE_END;
+                break;
+            default:
                 free(symbols);
-                fclose(file);
-                cimgb_data_free(&decompressed);
                 return 0;
-            }
-
-            symbols = new_symbols;
         }
-
-        symbols[symbol_count++] = character;
     }
-
-    fclose(file);
-    cimgb_data_free(&decompressed);
 
     output->data = symbols;
     output->size = symbol_count;
+
     return 1;
 }
 
@@ -486,12 +509,8 @@ int cimgb_write(
 
     cimgb_data binary = {0};
 
-    if (!cimgb_compress(
-            encoded.data,
-            encoded.size,
-            &binary
-        )) {
-
+    if (!cimgb_compress(encoded.data, encoded.size, &binary)) {
+        printf("ERROR: cimgb_compress failed (encoded.size=%zu)\n", encoded.size);
         cimgb_data_free(&encoded);
         free(compressed.data);
         fclose(file);
