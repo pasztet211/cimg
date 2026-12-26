@@ -17,7 +17,7 @@
 #define CIMGB_BLACK_RLE_END       0x06
 #define CIMGB_WHITE_RLE_START     0x07
 #define CIMGB_WHITE_RLE_END       0x08
-#define CIMGB_RLE                 0x09
+#define CIMGB_ALPHA_NAUGHT        0x09
 
 int cimgb_write_character(
     FILE *file,

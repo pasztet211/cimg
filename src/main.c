@@ -100,187 +100,113 @@ int main(int argc, char **argv)
 
         return 0;
     }
-    if (extension &&
+        if (extension &&
         strcmp(extension, ".cimgb") == 0) {
-            if (argc >= 3 &&
-                strcmp(argv[2], "--cimg") == 0) {
 
-                char output_path[1024];
+        if (argc >= 3 &&
+            strcmp(argv[2], "--cimg") == 0) {
 
-                snprintf(
-                    output_path,
-                    sizeof(output_path),
-                    "%.*s.cimg",
-                    (int)(extension - input_path),
-                    input_path
-                );
+            char output_path[1024];
 
-                printf("Converting CIMGB to CIMG...\n");
+            snprintf(
+                output_path,
+                sizeof(output_path),
+                "%.*s.cimg",
+                (int)(extension - input_path),
+                input_path
+            );
 
-                cimg_data data = {0};
+            printf("Converting CIMGB to CIMG...\n");
 
-                if (!cimgb_decode(
-                        input_path,
-                        &data
-                    )) {
+            cimg_data data = {0};
 
-                    printf("ERROR: failed to decode CIMGB\n");
-                    return 1;
-                }
-
-                uint8_t dimensions[8];
-
-                for (size_t i = 0; i < 8; i++) {
-                    if (data.data[i] > 255) {
-                        free(data.data);
-                        return 1;
-                    }
-
-                    dimensions[i] =
-                        (uint8_t)data.data[i];
-                }
-
-                cimg_data cimg_data = {0};
-
-                if (!cimg_encode(
-                        dimensions,
-                        8,
-                        &cimg_data
-                    )) {
-
-                    printf("ERROR: failed to encode CIMG dimensions\n");
-
-                    free(data.data);
-                    return 1;
-                }
-
-                size_t compressed_size =
-                    data.size - 8;
-
-                uint32_t *combined_data = realloc(
-                    cimg_data.data,
-                    (cimg_data.size + compressed_size) *
-                    sizeof(uint32_t)
-                );
-
-                if (!combined_data) {
-                    cimg_data_free(&cimg_data);
-                    free(data.data);
-                    return 1;
-                }
-
-                cimg_data.data = combined_data;
-
-                memcpy(
-                    &cimg_data.data[cimg_data.size],
-                    &data.data[8],
-                    compressed_size * sizeof(uint32_t)
-                );
-
-                cimg_data.size += compressed_size;
-
-                if (!cimg_write_data(
-                        output_path,
-                        &cimg_data
-                    )) {
-
-                    printf("ERROR: failed to write CIMG\n");
-
-                    cimg_data_free(&cimg_data);
-                    free(data.data);
-                    return 1;
-                }
-
-                cimg_data_free(&cimg_data);
-                free(data.data);
-
-                printf("CIMG written successfully.\n");
-
-                return 0;
+            if (!cimgb_decode(input_path, &data)) {
+                printf("ERROR: failed to decode CIMGB\n");
+                return 1;
             }
+
+            if (!cimg_write_data(output_path, &data)) {
+                printf("ERROR: failed to write CIMG\n");
+                free(data.data);
+                return 1;
+            }
+
+            free(data.data);
+            printf("CIMG written successfully.\n");
+            return 0;
+        }
 
         printf("Reading CIMGB...\n");
 
         cimg_data data = {0};
 
-        if (!cimgb_decode(
-                input_path,
-                &data
-            )) {
-
+        if (!cimgb_decode(input_path, &data)) {
             printf("ERROR: failed to decode CIMGB\n");
             return 1;
         }
 
-        if (data.size < 8) {
+        if (data.size < 9) {
             printf("ERROR: invalid CIMGB file\n");
             free(data.data);
             return 1;
         }
 
-        uint8_t dimensions[8];
+        uint8_t header[9];
 
-        for (size_t i = 0; i < 8; i++) {
-            dimensions[i] = data.data[i];
+        for (size_t i = 0; i < 9; i++) {
+            if (!cimg_decode_character(&data.data[i], &header[i])) {
+                printf("ERROR: invalid CIMGB header byte %zu\n", i);
+                free(data.data);
+                return 1;
+            }
         }
 
         uint32_t width =
-            ((uint32_t)dimensions[0] << 24) |
-            ((uint32_t)dimensions[1] << 16) |
-            ((uint32_t)dimensions[2] << 8) |
-            dimensions[3];
+            ((uint32_t)header[0] << 24) |
+            ((uint32_t)header[1] << 16) |
+            ((uint32_t)header[2] << 8) |
+            header[3];
 
         uint32_t height =
-            ((uint32_t)dimensions[4] << 24) |
-            ((uint32_t)dimensions[5] << 16) |
-            ((uint32_t)dimensions[6] << 8) |
-            dimensions[7];
+            ((uint32_t)header[4] << 24) |
+            ((uint32_t)header[5] << 16) |
+            ((uint32_t)header[6] << 8) |
+            header[7];
 
-        cimg_data compressed = {
-            .data = &data.data[8],
-            .size = data.size - 8
-        };
+        uint8_t channels = header[8];
 
-        printf(
-            "CIMGB dimensions: %u x %u\n",
-            width,
-            height
-        );
-
-        printf(
-            "Compressed size: %zu\n",
-            compressed.size
-        );
-
-        CIMGImage *image =
-            cimg_decompress(
-                &compressed,
-                width,
-                height
-            );
-
-        if (!image) {
-            printf(
-                "ERROR: failed to decompress CIMGB\n"
-            );
-
+        if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
+            printf("ERROR: invalid CIMGB dimensions or channels\n");
             free(data.data);
             return 1;
         }
 
+        cimg_data compressed = {
+            .data = &data.data[9],
+            .size = data.size - 9
+        };
+
         printf(
-            "Loaded image: %u x %u\n",
-            image->width,
-            image->height
+            "CIMGB dimensions: %u x %u (%u channels)\n",
+            width,
+            height,
+            channels
         );
 
-        printf("Rendering...\n");
+        CIMGImage *image =
+            cimg_decompress(&compressed, width, height, channels);
 
+        if (!image) {
+            printf("ERROR: failed to decompress CIMGB\n");
+            free(data.data);
+            return 1;
+        }
+
+        printf("Rendering...\n");
         cimg_render(image);
 
         cimg_free(image);
         free(data.data);
-
         return 0;
     }
     /*

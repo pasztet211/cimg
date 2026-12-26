@@ -92,6 +92,11 @@ static int cimgb_encode_symbols(
                 bytes[pos++] = CIMGB_ESCAPE;
                 bytes[pos++] = CIMGB_WHITE_RLE_END;
                 continue;
+            
+            case CIMG_ALPHA_NAUGHT:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_ALPHA_NAUGHT;
+                continue;
         }
 
         uint8_t value;
@@ -135,7 +140,6 @@ static int cimgb_decode_symbols(
         return 1;
     }
 
-    /* Upper bound: at most 1 symbol per byte */
     uint32_t *symbols = malloc(byte_count * sizeof(uint32_t));
     if (!symbols) {
         return 0;
@@ -191,6 +195,9 @@ static int cimgb_decode_symbols(
                 break;
             case CIMGB_WHITE_RLE_END:
                 symbols[symbol_count++] = CIMG_WHITE_RLE_END;
+                break;
+            case CIMGB_ALPHA_NAUGHT:
+                symbols[symbol_count++] = CIMG_ALPHA_NAUGHT;
                 break;
             default:
                 free(symbols);
@@ -286,6 +293,12 @@ int cimgb_write_character(
             return cimgb_write_control(
                 file,
                 CIMGB_WHITE_RLE_END
+            );
+
+        case CIMG_ALPHA_NAUGHT:
+            return cimgb_write_control(
+                file,
+                CIMGB_ALPHA_NAUGHT
             );
     }
 
@@ -418,6 +431,10 @@ int cimgb_read_character(
             *character = CIMG_WHITE_RLE_END;
             return 1;
 
+        case CIMGB_ALPHA_NAUGHT:
+            *character = CIMG_ALPHA_NAUGHT;
+            return 1;
+
         default:
             return 0;
     }
@@ -428,27 +445,20 @@ int cimgb_write(
     const CIMGImage *image
 )
 {
-    if (!filename ||
-        !image ||
-        !image->pixels) {
-
+    if (!filename || !image || !image->pixels ||
+        (image->channels != 3 && image->channels != 4)) {
         return 0;
     }
 
-    FILE *file = fopen(
-        filename,
-        "wb"
-    );
-
+    FILE *file = fopen(filename, "wb");
     if (!file) {
         return 0;
     }
 
     /*
-     * Write width and height as 8 raw bytes.
+     * Write width, height, and channel count as 9 raw bytes.
      */
-
-    uint8_t dimensions[8] = {
+    uint8_t header[9] = {
         (uint8_t)(image->width >> 24),
         (uint8_t)(image->width >> 16),
         (uint8_t)(image->width >> 8),
@@ -457,50 +467,29 @@ int cimgb_write(
         (uint8_t)(image->height >> 24),
         (uint8_t)(image->height >> 16),
         (uint8_t)(image->height >> 8),
-        (uint8_t)image->height
+        (uint8_t)image->height,
+
+        image->channels
     };
 
-    if (fwrite(
-            dimensions,
-            1,
-            8,
-            file
-        ) != 8) {
-
+    if (fwrite(header, 1, 9, file) != 9) {
         fclose(file);
         return 0;
     }
-
-    /*
-     * Compress the entire pixel data.
-     */
 
     cimg_data compressed = {0};
-
     printf("Compressing pixel data...\n");
 
-    if (!cimg_compress(
-            image,
-            &compressed
-        )) {
-
+    if (!cimg_compress(image, &compressed)) {
         fclose(file);
         return 0;
     }
 
-    printf(
-        "Compressed to %zu Unicode symbols.\n",
-        compressed.size
-    );
+    printf("Compressed to %zu Unicode symbols.\n", compressed.size);
 
     cimgb_data encoded = {0};
 
-    if (!cimgb_encode_symbols(
-            compressed.data,
-            compressed.size,
-            &encoded
-        )) {
-
+    if (!cimgb_encode_symbols(compressed.data, compressed.size, &encoded)) {
         printf("ERROR: failed to encode pixel data\n");
         free(compressed.data);
         fclose(file);
@@ -517,13 +506,7 @@ int cimgb_write(
         return 0;
     }
 
-    if (fwrite(
-            binary.data,
-            1,
-            binary.size,
-            file
-        ) != binary.size) {
-
+    if (fwrite(binary.data, 1, binary.size, file) != binary.size) {
         cimgb_data_free(&binary);
         cimgb_data_free(&encoded);
         free(compressed.data);
@@ -534,7 +517,6 @@ int cimgb_write(
     cimgb_data_free(&binary);
     cimgb_data_free(&encoded);
     free(compressed.data);
-
     fclose(file);
 
     return 1;
@@ -545,37 +527,21 @@ int cimgb_encode(
     const char *filename
 )
 {
-    if (!data ||
-        !data->data ||
-        data->size < 8 ||
-        !filename) {
+    if (!data || !data->data || data->size < 9 || !filename) {
         return 0;
     }
 
     FILE *file = fopen(filename, "wb");
-
     if (!file) {
         return 0;
     }
 
-    /* Write the raw 8-byte width/height header. */
-    for (size_t i = 0; i < 8; i++) {
+    /* Write the raw 9-byte width/height/channels header. */
+    for (size_t i = 0; i < 9; i++) {
         uint8_t byte;
 
-        if (!cimg_decode_character(
-                &data->data[i],
-                &byte
-            )) {
-            fclose(file);
-            return 0;
-        }
-
-        if (fwrite(
-                &byte,
-                1,
-                1,
-                file
-            ) != 1) {
+        if (!cimg_decode_character(&data->data[i], &byte) ||
+            fwrite(&byte, 1, 1, file) != 1) {
             fclose(file);
             return 0;
         }
@@ -584,11 +550,7 @@ int cimgb_encode(
     /* Convert CIMG symbols to binary bytes. */
     cimgb_data encoded = {0};
 
-    if (!cimgb_encode_symbols(
-            &data->data[8],
-            data->size - 8,
-            &encoded
-        )) {
+    if (!cimgb_encode_symbols(&data->data[9], data->size - 9, &encoded)) {
         fclose(file);
         return 0;
     }
@@ -596,11 +558,7 @@ int cimgb_encode(
     /* Apply binary-specific compression. */
     cimgb_data compressed = {0};
 
-    if (!cimgb_compress(
-            encoded.data,
-            encoded.size,
-            &compressed
-        )) {
+    if (!cimgb_compress(encoded.data, encoded.size, &compressed)) {
         cimgb_data_free(&encoded);
         fclose(file);
         return 0;
@@ -612,12 +570,7 @@ int cimgb_encode(
         compressed.size
     );
 
-    if (fwrite(
-            compressed.data,
-            1,
-            compressed.size,
-            file
-        ) != compressed.size) {
+    if (fwrite(compressed.data, 1, compressed.size, file) != compressed.size) {
         cimgb_data_free(&compressed);
         cimgb_data_free(&encoded);
         fclose(file);
@@ -626,7 +579,6 @@ int cimgb_encode(
 
     cimgb_data_free(&compressed);
     cimgb_data_free(&encoded);
-
     fclose(file);
 
     return 1;
@@ -645,19 +597,13 @@ int cimgb_decode(
     data->size = 0;
 
     FILE *file = fopen(filename, "rb");
-
     if (!file) {
         return 0;
     }
 
-    uint8_t dimensions[8];
+    uint8_t header[9];
 
-    if (fread(
-            dimensions,
-            1,
-            8,
-            file
-        ) != 8) {
+    if (fread(header, 1, 9, file) != 9) {
         fclose(file);
         return 0;
     }
@@ -669,17 +615,13 @@ int cimgb_decode(
 
     long file_size = ftell(file);
 
-    if (file_size < 8 ||
-        fseek(file, 8, SEEK_SET) != 0) {
+    if (file_size < 9 || fseek(file, 9, SEEK_SET) != 0) {
         fclose(file);
         return 0;
     }
 
-    size_t payload_size =
-        (size_t)file_size - 8;
-
-    uint8_t *payload =
-        malloc(payload_size);
+    size_t payload_size = (size_t)file_size - 9;
+    uint8_t *payload = malloc(payload_size);
 
     if (payload_size > 0 && !payload) {
         fclose(file);
@@ -687,13 +629,7 @@ int cimgb_decode(
     }
 
     if (payload_size > 0 &&
-        fread(
-            payload,
-            1,
-            payload_size,
-            file
-        ) != payload_size) {
-
+        fread(payload, 1, payload_size, file) != payload_size) {
         free(payload);
         fclose(file);
         return 0;
@@ -704,26 +640,13 @@ int cimgb_decode(
     /* Undo binary compression. */
     cimgb_data decompressed = {0};
 
-    if (!cimgb_decompress(
-            payload,
-            payload_size,
-            &decompressed
-        )) {
-        /* Compatibility fallback for older files that stored the
-         * symbol stream directly without the extra XOR/RLE layer.
-         */
+    if (!cimgb_decompress(payload, payload_size, &decompressed)) {
         decompressed.data = malloc(payload_size);
-
         if (!decompressed.data) {
             free(payload);
             return 0;
         }
-
-        memcpy(
-            decompressed.data,
-            payload,
-            payload_size
-        );
+        memcpy(decompressed.data, payload, payload_size);
         decompressed.size = payload_size;
     }
 
@@ -732,11 +655,7 @@ int cimgb_decode(
     /* Convert binary bytes back into CIMG symbols. */
     cimg_data symbols = {0};
 
-    if (!cimgb_decode_symbols(
-            decompressed.data,
-            decompressed.size,
-            &symbols
-        )) {
+    if (!cimgb_decode_symbols(decompressed.data, decompressed.size, &symbols)) {
         cimgb_data_free(&decompressed);
         return 0;
     }
@@ -745,7 +664,7 @@ int cimgb_decode(
 
     uint32_t *output = realloc(
         symbols.data,
-        (symbols.size + 8) * sizeof(uint32_t)
+        (symbols.size + 9) * sizeof(uint32_t)
     );
 
     if (!output) {
@@ -753,18 +672,14 @@ int cimgb_decode(
         return 0;
     }
 
-    memmove(
-        &output[8],
-        output,
-        symbols.size * sizeof(uint32_t)
-    );
+    memmove(&output[9], output, symbols.size * sizeof(uint32_t));
 
-    for (size_t i = 0; i < 8; i++) {
-        output[i] = dimensions[i];
+    for (size_t i = 0; i < 9; i++) {
+        output[i] = cimg_alphabet[header[i]];
     }
 
     data->data = output;
-    data->size = symbols.size + 8;
+    data->size = symbols.size + 9;
 
     return 1;
 }

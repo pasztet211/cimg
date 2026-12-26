@@ -8,7 +8,8 @@ int cimg_render(
 {
     if (!image || !image->pixels ||
         image->width == 0 ||
-        image->height == 0) {
+        image->height == 0 ||
+        (image->channels != 3 && image->channels != 4)) {
         return 0;
     }
 
@@ -67,9 +68,19 @@ int cimg_render(
         return 0;
     }
 
+    SDL_SetHint(
+        SDL_HINT_RENDER_SCALE_QUALITY,
+        "0"
+    );
+
+    uint32_t pixel_format =
+        (image->channels == 4)
+            ? SDL_PIXELFORMAT_RGBA32
+            : SDL_PIXELFORMAT_RGB24;
+
     SDL_Texture *texture = SDL_CreateTexture(
         renderer,
-        SDL_PIXELFORMAT_RGB24,
+        pixel_format,
         SDL_TEXTUREACCESS_STATIC,
         (int)image->width,
         (int)image->height
@@ -82,7 +93,11 @@ int cimg_render(
         return 0;
     }
 
-    int pitch = (int)image->width * 3;
+    if (image->channels == 4) {
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    }
+
+    int pitch = (int)image->width * image->channels;
 
     if (SDL_UpdateTexture(
             texture,
@@ -99,10 +114,8 @@ int cimg_render(
         return 0;
     }
 
-    SDL_SetHint(
-        SDL_HINT_RENDER_SCALE_QUALITY,
-        "0"
-    );
+    /* Dark gray background so transparent areas and white sprites are clearly visible */
+    SDL_SetRenderDrawColor(renderer, 48, 48, 48, 255);
 
     int running = 1;
 
@@ -125,6 +138,8 @@ int cimg_render(
         );
 
         SDL_RenderPresent(renderer);
+
+        SDL_Delay(16);
     }
 
     SDL_DestroyTexture(texture);

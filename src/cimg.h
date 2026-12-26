@@ -12,15 +12,17 @@
 #define CIMG_PATTERN_START       0x0146  // ņ
 #define CIMG_PATTERN_END         0x0147  // Ň
 #define CIMG_BLACK_RLE_START     0x0148  // ň
-#define CIMG_BLACK_RLE_END       0x0149  // C
+#define CIMG_BLACK_RLE_END       0x0149  // ŉ
 #define CIMG_WHITE_RLE_START     0x014A  // Ŋ
 #define CIMG_WHITE_RLE_END       0x014B  // ŋ
+#define CIMG_ALPHA_NAUGHT        0x014C  // Ō
 
 extern const uint32_t cimg_alphabet[266];
 
 typedef struct {
     uint32_t width;
     uint32_t height;
+    uint8_t channels; /* 3 = RGB, 4 = RGBA */
     uint8_t *pixels;
 } CIMGImage;
 

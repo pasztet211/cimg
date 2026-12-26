@@ -215,14 +215,10 @@ int cimg_encode(
     output->size = size;
 
     for (size_t i = 0; i < size; i++) {
-        if (!cimg_encode_byte(
-                &input[i],
-                &output->data[i])) {
-
+        if (!cimg_encode_byte(&input[i], &output->data[i])) {
             free(output->data);
             output->data = NULL;
             output->size = 0;
-
             return 0;
         }
     }
@@ -249,10 +245,7 @@ int cimg_decode(
     *size = input->size;
 
     for (size_t i = 0; i < input->size; i++) {
-        if (!cimg_decode_character(
-                &input->data[i],
-                &(*output)[i])) {
-
+        if (!cimg_decode_character(&input->data[i], &(*output)[i])) {
             free(*output);
             *output = NULL;
             *size = 0;
@@ -289,35 +282,32 @@ int cimg_write(
     const CIMGImage *image
 )
 {
-    if (!filename || !image || !image->pixels) {
+    if (!filename || !image || !image->pixels ||
+        (image->channels != 3 && image->channels != 4)) {
         return 0;
     }
 
     FILE *file = fopen(filename, "wb");
-
     if (!file) {
         return 0;
     }
 
-    uint8_t dimensions[8] = {
+    uint8_t header[9] = {
         (uint8_t)(image->width >> 24),
         (uint8_t)(image->width >> 16),
         (uint8_t)(image->width >> 8),
         (uint8_t)image->width,
-
         (uint8_t)(image->height >> 24),
         (uint8_t)(image->height >> 16),
         (uint8_t)(image->height >> 8),
-        (uint8_t)image->height
+        (uint8_t)image->height,
+        image->channels
     };
 
     cimg_data encoded = {0};
 
-    /*
-     * Write width and height.
-     */
-    if (!cimg_encode(dimensions, 8, &encoded)) {
-        printf("ERROR: failed to encode dimensions\n");
+    if (!cimg_encode(header, 9, &encoded)) {
+        printf("ERROR: failed to encode header\n");
         fclose(file);
         return 0;
     }
@@ -326,27 +316,9 @@ int cimg_write(
         uint8_t utf8[4];
         size_t utf8_size = 0;
 
-        if (!cimg_utf8_encode(
-                encoded.data[i],
-                utf8,
-                &utf8_size)) {
-
-            printf("ERROR: failed to UTF-8 encode dimension %zu\n", i);
-
-            cimg_data_free(&encoded);
-            fclose(file);
-            return 0;
-        }
-
-        if (fwrite(
-                utf8,
-                1,
-                utf8_size,
-                file
-            ) != utf8_size) {
-
-            printf("ERROR: failed to write dimension %zu\n", i);
-
+        if (!cimg_utf8_encode(encoded.data[i], utf8, &utf8_size) ||
+            fwrite(utf8, 1, utf8_size, file) != utf8_size) {
+            printf("ERROR: failed to write header byte %zu\n", i);
             cimg_data_free(&encoded);
             fclose(file);
             return 0;
@@ -355,60 +327,24 @@ int cimg_write(
 
     cimg_data_free(&encoded);
 
-        /*
-     * Write compressed RGB pixel data.
-     */
-
     cimg_data compressed = {0};
-
     printf("Compressing pixel data...\n");
 
-    if (!cimg_compress(
-            image,
-            &compressed)) {
-
+    if (!cimg_compress(image, &compressed)) {
         printf("ERROR: failed to compress pixels\n");
         fclose(file);
         return 0;
     }
 
-    printf(
-        "Compressed to %zu Unicode symbols.\n",
-        compressed.size
-    );
+    printf("Compressed to %zu Unicode symbols.\n", compressed.size);
 
     for (size_t i = 0; i < compressed.size; i++) {
-
         uint8_t utf8[4];
         size_t utf8_size = 0;
 
-        if (!cimg_utf8_encode(
-                compressed.data[i],
-                utf8,
-                &utf8_size)) {
-
-            printf(
-                "ERROR: failed to UTF-8 encode pixel symbol %zu\n",
-                i
-            );
-
-            cimg_data_free(&compressed);
-            fclose(file);
-            return 0;
-        }
-
-        if (fwrite(
-                utf8,
-                1,
-                utf8_size,
-                file
-            ) != utf8_size) {
-
-            printf(
-                "ERROR: failed to write pixel symbol %zu\n",
-                i
-            );
-
+        if (!cimg_utf8_encode(compressed.data[i], utf8, &utf8_size) ||
+            fwrite(utf8, 1, utf8_size, file) != utf8_size) {
+            printf("ERROR: failed to write pixel symbol %zu\n", i);
             cimg_data_free(&compressed);
             fclose(file);
             return 0;
@@ -416,9 +352,7 @@ int cimg_write(
     }
 
     cimg_data_free(&compressed);
-
     fclose(file);
-
     return 1;
 }
 
@@ -427,14 +361,11 @@ CIMGImage *cimg_read(
 )
 {
     if (!filename) {
-        printf("DEBUG: filename is NULL\n");
         return NULL;
     }
 
     FILE *file = fopen(filename, "rb");
-
     if (!file) {
-        printf("DEBUG: fopen failed\n");
         return NULL;
     }
 
@@ -443,25 +374,17 @@ CIMGImage *cimg_read(
     fseek(file, 0, SEEK_SET);
 
     if (file_size <= 0) {
-        printf("DEBUG: invalid file size\n");
         fclose(file);
         return NULL;
     }
 
     uint8_t *file_data = malloc((size_t)file_size);
-
     if (!file_data) {
         fclose(file);
         return NULL;
     }
 
-    if (fread(
-            file_data,
-            1,
-            (size_t)file_size,
-            file
-        ) != (size_t)file_size) {
-
+    if (fread(file_data, 1, (size_t)file_size, file) != (size_t)file_size) {
         free(file_data);
         fclose(file);
         return NULL;
@@ -469,14 +392,7 @@ CIMGImage *cimg_read(
 
     fclose(file);
 
-    /*
-     * note: Every Unicode character takes at least one
-     * byte in UTF-8, so file_size is a safe upper
-     * bound for the number of decoded characters.
-     */
-    uint32_t *characters =
-        malloc((size_t)file_size * sizeof(uint32_t));
-
+    uint32_t *characters = malloc((size_t)file_size * sizeof(uint32_t));
     if (!characters) {
         free(file_data);
         return NULL;
@@ -493,12 +409,7 @@ CIMGImage *cimg_read(
                 (size_t)file_size - position,
                 &characters[character_count],
                 &consumed)) {
-
-            printf(
-                "ERROR: invalid UTF-8 at byte %zu\n",
-                position
-            );
-
+            printf("ERROR: invalid UTF-8 at byte %zu\n", position);
             free(characters);
             free(file_data);
             return NULL;
@@ -510,69 +421,48 @@ CIMGImage *cimg_read(
 
     free(file_data);
 
-    if (character_count < 8) {
+    if (character_count < 9) {
         printf("ERROR: file is too small\n");
-
         free(characters);
         return NULL;
     }
 
-    /*
-     * Decode the first 8 Unicode characters into
-     * the 8 dimension bytes.
-     */
-    uint8_t dimensions[8];
+    uint8_t header[9];
 
-    for (size_t i = 0; i < 8; i++) {
-        if (!cimg_decode_character(
-                &characters[i],
-                &dimensions[i])) {
-
-            printf(
-                "ERROR: invalid dimension character %zu\n",
-                i
-            );
-
+    for (size_t i = 0; i < 9; i++) {
+        if (!cimg_decode_character(&characters[i], &header[i])) {
+            printf("ERROR: invalid header character %zu\n", i);
             free(characters);
             return NULL;
         }
     }
 
     uint32_t width =
-        ((uint32_t)dimensions[0] << 24) |
-        ((uint32_t)dimensions[1] << 16) |
-        ((uint32_t)dimensions[2] << 8) |
-        dimensions[3];
+        ((uint32_t)header[0] << 24) |
+        ((uint32_t)header[1] << 16) |
+        ((uint32_t)header[2] << 8) |
+        header[3];
 
     uint32_t height =
-        ((uint32_t)dimensions[4] << 24) |
-        ((uint32_t)dimensions[5] << 16) |
-        ((uint32_t)dimensions[6] << 8) |
-        dimensions[7];
+        ((uint32_t)header[4] << 24) |
+        ((uint32_t)header[5] << 16) |
+        ((uint32_t)header[6] << 8) |
+        header[7];
 
-    if (width == 0 || height == 0) {
-        printf("ERROR: invalid image dimensions\n");
+    uint8_t channels = header[8];
 
+    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
+        printf("ERROR: invalid image dimensions or channel count\n");
         free(characters);
         return NULL;
     }
 
-    /*
-     * The remaining Unicode characters are compressed
-     * pixel data.
-     */
-
     cimg_data compressed = {
-        .data = &characters[8],
-        .size = character_count - 8
+        .data = &characters[9],
+        .size = character_count - 9
     };
 
-    CIMGImage *image =
-        cimg_decompress(
-            &compressed,
-            width,
-            height
-        );
+    CIMGImage *image = cimg_decompress(&compressed, width, height, channels);
 
     free(characters);
 

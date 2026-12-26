@@ -33,38 +33,50 @@ static CIMGImage *cimgb_load_image(
         return NULL;
     }
 
-    if (!data.data || data.size < 8) {
+    if (!data.data || data.size < 9) {
         free(data.data);
         return NULL;
     }
 
+    uint8_t header[9];
+
+    for (size_t i = 0; i < 9; i++) {
+        if (!cimg_decode_character(&data.data[i], &header[i])) {
+            free(data.data);
+            return NULL;
+        }
+    }
+
     uint32_t width =
-        ((uint32_t)data.data[0] << 24) |
-        ((uint32_t)data.data[1] << 16) |
-        ((uint32_t)data.data[2] << 8) |
-        (uint32_t)data.data[3];
+        ((uint32_t)header[0] << 24) |
+        ((uint32_t)header[1] << 16) |
+        ((uint32_t)header[2] << 8) |
+        (uint32_t)header[3];
 
     uint32_t height =
-        ((uint32_t)data.data[4] << 24) |
-        ((uint32_t)data.data[5] << 16) |
-        ((uint32_t)data.data[6] << 8) |
-        (uint32_t)data.data[7];
+        ((uint32_t)header[4] << 24) |
+        ((uint32_t)header[5] << 16) |
+        ((uint32_t)header[6] << 8) |
+        (uint32_t)header[7];
 
-    if (width == 0 || height == 0) {
+    uint8_t channels = header[8];
+
+    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
         free(data.data);
         return NULL;
     }
 
     cimg_data compressed = {
-        .data = data.data + 8,
-        .size = data.size - 8
+        .data = data.data + 9,
+        .size = data.size - 9
     };
 
     CIMGImage *image =
         cimg_decompress(
             &compressed,
             width,
-            height
+            height,
+            channels
         );
 
     free(data.data);
@@ -299,7 +311,7 @@ static PyObject *cimg_pixel_arr(
     npy_intp dimensions[3] = {
         (npy_intp)self->image->height,
         (npy_intp)self->image->width,
-        3
+        (npy_intp)self->image->channels
     };
 
     PyObject *array =
@@ -383,11 +395,11 @@ static PyObject *cimgb_pixel_arr(
         Py_RETURN_NONE;
     }
 
-    npy_intp dimensions[3] = {
-        (npy_intp)self->image->height,
-        (npy_intp)self->image->width,
-        3
-    };
+        npy_intp dimensions[3] = {
+            (npy_intp)self->image->height,
+            (npy_intp)self->image->width,
+            (npy_intp)self->image->channels
+        };
 
     PyObject *array =
         PyArray_SimpleNewFromData(
@@ -409,6 +421,34 @@ static PyObject *cimgb_pixel_arr(
     );
 
     return array;
+}
+
+static PyObject *cimg_channels(
+    CIMGObject *self,
+    void *closure
+)
+{
+    if (!self->image) {
+        return PyLong_FromLong(0);
+    }
+
+    return PyLong_FromUnsignedLong(
+        self->image->channels
+    );
+}
+
+static PyObject *cimgb_channels(
+    CIMGBObject *self,
+    void *closure
+)
+{
+    if (!self->image) {
+        return PyLong_FromLong(0);
+    }
+
+    return PyLong_FromUnsignedLong(
+        self->image->channels
+    );
 }
 
 static PyObject *cimgb_filename(
@@ -464,6 +504,13 @@ static PyGetSetDef cimg_getset[] = {
         "image filename",
         NULL
     },
+    {
+        "channels",
+        (getter)cimg_channels,
+        NULL,
+        "image channel count (3 = RGB, 4 = RGBA)",
+        NULL
+    },
 
     {NULL}
 };
@@ -508,6 +555,13 @@ static PyGetSetDef cimgb_getset[] = {
         "image pixel array",
         NULL
     },
+    {
+        "channels",
+        (getter)cimgb_channels,
+        NULL,
+        "image channel count (3 = RGB, 4 = RGBA)",
+        NULL
+    },
 
     {NULL}
 };
@@ -520,57 +574,133 @@ static PyObject *cimg_pyg(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    PyObject *pixel_arr =
-        PyObject_GetAttrString(image, "pixel_arr");
-
+    PyObject *pixel_arr = PyObject_GetAttrString(image, "pixel_arr");
     if (!pixel_arr) {
         return NULL;
     }
 
-    PyObject *pygame =
-        PyImport_ImportModule("pygame.surfarray");
+    PyObject *shape = PyObject_GetAttrString(pixel_arr, "shape");
+    if (!shape) {
+        Py_DECREF(pixel_arr);
+        return NULL;
+    }
 
+    PyObject *ch_obj = PySequence_GetItem(shape, 2);
+    Py_DECREF(shape);
+    if (!ch_obj) {
+        Py_DECREF(pixel_arr);
+        return NULL;
+    }
+
+    long channels = PyLong_AsLong(ch_obj);
+    Py_DECREF(ch_obj);
+
+    PyObject *pygame = PyImport_ImportModule("pygame.surfarray");
     if (!pygame) {
         Py_DECREF(pixel_arr);
         return NULL;
     }
 
     PyObject *axes = Py_BuildValue("(iii)", 1, 0, 2);
-
     if (!axes) {
         Py_DECREF(pygame);
         Py_DECREF(pixel_arr);
         return NULL;
     }
 
-    PyObject *transposed = PyObject_CallMethod(
-        pixel_arr,
-        "transpose",
-        "O",
-        axes
-    );
-
+    PyObject *transposed = PyObject_CallMethod(pixel_arr, "transpose", "O", axes);
     Py_DECREF(axes);
-
+    Py_DECREF(pixel_arr);
     if (!transposed) {
         Py_DECREF(pygame);
-        Py_DECREF(pixel_arr);
         return NULL;
     }
 
-    PyObject *result =
-        PyObject_CallMethod(
-            pygame,
-            "make_surface",
-            "O",
-            transposed
-        );
+    /* Fast path: 3-channel RGB */
+    if (channels != 4) {
+        PyObject *result = PyObject_CallMethod(pygame, "make_surface", "O", transposed);
+        Py_DECREF(transposed);
+        Py_DECREF(pygame);
+        return result;
+    }
 
-    Py_DECREF(transposed);
+    /* 4-channel RGBA: slice RGB for make_surface, convert_alpha(), then copy alpha plane */
+    PyObject *rgb_slice = PyObject_CallMethod(
+        transposed, "__getitem__", "((OOO))",
+        Py_None, Py_None, Py_None /* replaced below via PySlice_New */
+    );
+    Py_XDECREF(rgb_slice);
+
+    PyObject *s_all = PySlice_New(NULL, NULL, NULL);
+    PyObject *three = PyLong_FromLong(3);
+    PyObject *s_rgb = PySlice_New(NULL, three, NULL);
+    Py_DECREF(three);
+
+    PyObject *rgb_idx = PyTuple_Pack(3, s_all, s_all, s_rgb);
+    Py_DECREF(s_rgb);
+
+    PyObject *rgb_arr = PyObject_GetItem(transposed, rgb_idx);
+    Py_DECREF(rgb_idx);
+    if (!rgb_arr) {
+        Py_DECREF(s_all);
+        Py_DECREF(transposed);
+        Py_DECREF(pygame);
+        return NULL;
+    }
+
+    PyObject *raw_surf = PyObject_CallMethod(pygame, "make_surface", "O", rgb_arr);
+    Py_DECREF(rgb_arr);
+    if (!raw_surf) {
+        Py_DECREF(s_all);
+        Py_DECREF(transposed);
+        Py_DECREF(pygame);
+        return NULL;
+    }
+
+    PyObject *alpha_surf = PyObject_CallMethod(raw_surf, "convert_alpha", NULL);
+    Py_DECREF(raw_surf);
+    if (!alpha_surf) {
+        Py_DECREF(s_all);
+        Py_DECREF(transposed);
+        Py_DECREF(pygame);
+        return NULL;
+    }
+
+    PyObject *alpha_plane_dst = PyObject_CallMethod(pygame, "pixels_alpha", "O", alpha_surf);
     Py_DECREF(pygame);
-    Py_DECREF(pixel_arr);
+    if (!alpha_plane_dst) {
+        Py_DECREF(s_all);
+        Py_DECREF(transposed);
+        Py_DECREF(alpha_surf);
+        return NULL;
+    }
 
-    return result;
+    PyObject *three_idx = PyLong_FromLong(3);
+    PyObject *a_idx = PyTuple_Pack(3, s_all, s_all, three_idx);
+    Py_DECREF(s_all);
+    Py_DECREF(three_idx);
+
+    PyObject *alpha_plane_src = PyObject_GetItem(transposed, a_idx);
+    Py_DECREF(a_idx);
+    Py_DECREF(transposed);
+    if (!alpha_plane_src) {
+        Py_DECREF(alpha_plane_dst);
+        Py_DECREF(alpha_surf);
+        return NULL;
+    }
+
+    PyObject *full_slice = PySlice_New(NULL, NULL, NULL);
+    int set_ok = PyObject_SetItem(alpha_plane_dst, full_slice, alpha_plane_src);
+    Py_DECREF(full_slice);
+    Py_DECREF(alpha_plane_src);
+    Py_DECREF(alpha_plane_dst); /* unlocks the surface */
+
+    if (set_ok < 0) {
+        Py_DECREF(alpha_surf);
+        return NULL;
+    }
+
+    return alpha_surf;
 }
 
 static PyObject *cimg_pil(PyObject *self, PyObject *args)

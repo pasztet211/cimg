@@ -8,6 +8,7 @@ class cimg:
     height: int
     type: str
     pixel_arr: np.ndarray
+    channels: int
 
     def __init__(self, filename: str) -> None: ...
     def uni(self) -> str: ...
@@ -18,6 +19,7 @@ class cimgb:
     height: int
     type: str
     pixel_arr: np.ndarray
+    channels: int
 
     def __init__(self, filename: str) -> None: ...
     def bytes(self) -> bytes: ...
