@@ -4,10 +4,10 @@
 #include <stdlib.h>
 #include <numpy/arrayobject.h>
 
-#include "../cimg.h"
-#include "../cimgb.h"
-#include "../cimgb_compress.h"
-#include "../cimg_compress.h"
+#include "../src/cimg.h"
+#include "../src/cimgb.h"
+#include "../src/cimgb_compress.h"
+#include "../src/cimg_compress.h"
 
 static PyObject *cimg_ucrt64_handle = NULL;
 
@@ -79,11 +79,10 @@ static void cimg_dealloc(
     if (self->image) {
         cimg_free(self->image);
         self->image = NULL;
-        self->filename = NULL;
     }
 
     free(self->filename);
-        self->filename = NULL;
+    self->filename = NULL;
 
     Py_TYPE(self)->tp_free(
         (PyObject *)self
@@ -124,6 +123,7 @@ static PyObject *cimg_new(
     }
 
     self->image = NULL;
+    self->filename = NULL;
 
     return (PyObject *)self;
 }
@@ -167,6 +167,14 @@ static int cimg_init(
         return -1;
     }
 
+    if (self->image) {
+        cimg_free(self->image);
+        self->image = NULL;
+    }
+
+    free(self->filename);
+    self->filename = NULL;
+
     self->image =
         cimg_read(filename);
 
@@ -183,6 +191,8 @@ static int cimg_init(
         _strdup(filename);
 
     if (!self->filename) {
+        cimg_free(self->image);
+        self->image = NULL;
         PyErr_NoMemory();
         return -1;
     }
@@ -206,6 +216,14 @@ static int cimgb_init(
 
         return -1;
     }
+
+    if (self->image) {
+        cimg_free(self->image);
+        self->image = NULL;
+    }
+
+    free(self->filename);
+    self->filename = NULL;
 
     self->filename =
         _strdup(filename);
@@ -247,7 +265,6 @@ static PyObject *cimg_width(
     );
 }
 
-
 static PyObject *cimg_height(
     CIMGObject *self,
     void *closure
@@ -262,7 +279,6 @@ static PyObject *cimg_height(
     );
 }
 
-
 static PyObject *cimg_type(
     CIMGObject *self,
     void *closure
@@ -270,7 +286,6 @@ static PyObject *cimg_type(
 {
     return PyUnicode_FromString("u");
 }
-
 
 static PyObject *cimg_pixel_arr(
     CIMGObject *self,
@@ -542,7 +557,7 @@ static PyObject *cimg_pyg(PyObject *self, PyObject *args)
         Py_DECREF(pixel_arr);
         return NULL;
     }
-    
+
     PyObject *result =
         PyObject_CallMethod(
             pygame,
@@ -551,6 +566,7 @@ static PyObject *cimg_pyg(PyObject *self, PyObject *args)
             transposed
         );
 
+    Py_DECREF(transposed);
     Py_DECREF(pygame);
     Py_DECREF(pixel_arr);
 
@@ -646,18 +662,8 @@ static PyObject *cimg_csv(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    PyObject *join =
-        PyUnicode_FromString("");
-
-    if (!join) {
-        Py_DECREF(pixel_arr);
-        return NULL;
-    }
-
     PyObject *result =
         PyUnicode_FromString("");
-
-    Py_DECREF(join);
 
     if (!result) {
         Py_DECREF(pixel_arr);
@@ -666,15 +672,22 @@ static PyObject *cimg_csv(PyObject *self, PyObject *args)
 
     for (Py_ssize_t y = 0; y < height; y++) {
         for (Py_ssize_t x = 0; x < width; x++) {
+            PyObject *coord =
+                Py_BuildValue("(nn)", y, x);
+
+            if (!coord) {
+                Py_DECREF(result);
+                Py_DECREF(pixel_arr);
+                return NULL;
+            }
+
             PyObject *pixel =
                 PyObject_GetItem(
                     pixel_arr,
-                    Py_BuildValue(
-                        "(nn)",
-                        y,
-                        x
-                    )
+                    coord
                 );
+
+            Py_DECREF(coord);
 
             if (!pixel) {
                 Py_DECREF(result);
@@ -710,6 +723,12 @@ static PyObject *cimg_csv(PyObject *self, PyObject *args)
                 PyObject *comma =
                     PyUnicode_FromString(",");
 
+                if (!comma) {
+                    Py_DECREF(result);
+                    Py_DECREF(pixel_arr);
+                    return NULL;
+                }
+
                 new_result =
                     PyUnicode_Concat(
                         result,
@@ -731,6 +750,12 @@ static PyObject *cimg_csv(PyObject *self, PyObject *args)
         if (y + 1 < height) {
             PyObject *newline =
                 PyUnicode_FromString("\n");
+
+            if (!newline) {
+                Py_DECREF(result);
+                Py_DECREF(pixel_arr);
+                return NULL;
+            }
 
             PyObject *new_result =
                 PyUnicode_Concat(
@@ -1006,7 +1031,6 @@ static PyTypeObject CIMGType = {
 
     .tp_getset = cimg_getset,
     .tp_methods = cimg_methods
-
 };
 
 static PyTypeObject CIMGBType = {

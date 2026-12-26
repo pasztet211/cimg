@@ -1,13 +1,14 @@
+import os
 import sys
 
 _old_dont_write = sys.dont_write_bytecode
 sys.dont_write_bytecode = True
 
-import os
+_dll_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dlls")
+_dll_handle = None
 
-_msys_bin = r"C:\msys64\ucrt64\bin"
-if hasattr(os, "add_dll_directory") and os.path.isdir(_msys_bin):
-    os.add_dll_directory(_msys_bin)
+if hasattr(os, "add_dll_directory") and os.path.isdir(_dll_dir):
+    _dll_handle = os.add_dll_directory(_dll_dir)
 
 from ._cimg import *
 
