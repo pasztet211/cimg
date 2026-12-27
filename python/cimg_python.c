@@ -972,38 +972,31 @@ static PyObject *cimg_uni(
     PyObject *args
 )
 {
-    if (!self->filename) {
-        PyErr_SetString(
-            PyExc_OSError,
-            "image filename is not available"
-        );
+    cimg_data data = {0};
 
+    if (self->filename) {
+        data = cimg_read_data(self->filename);
+        if (!data.data) {
+            PyErr_SetString(PyExc_OSError, "failed to read CIMG data");
+            return NULL;
+        }
+    } else if (self->image) {
+        if (!cimg_compress(self->image, &data)) {
+            PyErr_SetString(PyExc_RuntimeError, "failed to compress CIMG image");
+            return NULL;
+        }
+    } else {
+        PyErr_SetString(PyExc_ValueError, "cimg object has no image data");
         return NULL;
     }
 
-    cimg_data data =
-        cimg_read_data(
-            self->filename
-        );
-
-    if (!data.data) {
-        PyErr_SetString(
-            PyExc_OSError,
-            "failed to read CIMG data"
-        );
-
-        return NULL;
-    }
-
-    PyObject *result =
-        PyUnicode_FromKindAndData(
-            PyUnicode_4BYTE_KIND,
-            data.data,
-            data.size
-        );
+    PyObject *result = PyUnicode_FromKindAndData(
+        PyUnicode_4BYTE_KIND,
+        data.data,
+        data.size
+    );
 
     cimg_data_free(&data);
-
     return result;
 }
 
@@ -1122,6 +1115,11 @@ static PyMethodDef cimgb_methods[] = {
     {NULL}
 };
 
+static PyObject *cimg_from_array(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *cimg_from_pil(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *cimg_from_pyg(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *cimg_save(PyObject *self, PyObject *args, PyObject *kwargs);
+
 static PyMethodDef cimg_module_methods[] = {
     {
         "pyg",
@@ -1142,6 +1140,34 @@ static PyMethodDef cimg_module_methods[] = {
         cimg_csv,
         METH_VARARGS,
         "convert an image to CSV"
+    },
+
+    {
+        "save",
+        (PyCFunction)(void (*)(void))cimg_save,
+        METH_VARARGS | METH_KEYWORDS,
+        "save a cimg or cimgb image to disk"
+    },
+
+    {
+        "from_array",
+        (PyCFunction)(void (*)(void))cimg_from_array,
+        METH_VARARGS | METH_KEYWORDS,
+        "create a cimg or cimgb image from a NumPy array"
+    },
+
+    {
+        "from_pil",
+        (PyCFunction)(void (*)(void))cimg_from_pil,
+        METH_VARARGS | METH_KEYWORDS,
+        "create a cimg or cimgb image from a Pillow Image"
+    },
+
+    {
+        "from_pyg",
+        (PyCFunction)(void (*)(void))cimg_from_pyg,
+        METH_VARARGS | METH_KEYWORDS,
+        "create a cimg or cimgb image from a pygame Surface"
     },
 
     {NULL, NULL, 0, NULL}
@@ -1178,6 +1204,331 @@ static PyTypeObject CIMGBType = {
     .tp_getset = cimgb_getset,
     .tp_methods = cimgb_methods
 };
+
+
+static CIMGImage *cimg_image_from_ndarray(PyObject *arr_obj)
+{
+    PyArrayObject *arr = (PyArrayObject *)PyArray_FROM_OTF(
+        arr_obj,
+        NPY_UINT8,
+        NPY_ARRAY_C_CONTIGUOUS | NPY_ARRAY_ALIGNED
+    );
+    if (!arr) {
+        return NULL;
+    }
+
+    if (PyArray_NDIM(arr) != 3) {
+        Py_DECREF(arr);
+        PyErr_SetString(PyExc_ValueError, "expected a 3D array with shape (height, width, channels)");
+        return NULL;
+    }
+
+    npy_intp *dims = PyArray_DIMS(arr);
+    uint32_t height = (uint32_t)dims[0];
+    uint32_t width  = (uint32_t)dims[1];
+    uint8_t channels = (uint8_t)dims[2];
+
+    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
+        Py_DECREF(arr);
+        PyErr_SetString(PyExc_ValueError, "invalid dimensions or channels (expected 3 or 4)");
+        return NULL;
+    }
+
+    size_t byte_size = (size_t)width * (size_t)height * (size_t)channels;
+
+    CIMGImage *img = (CIMGImage *)malloc(sizeof(CIMGImage));
+    if (!img) {
+        Py_DECREF(arr);
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    img->pixels = (uint8_t *)malloc(byte_size);
+    if (!img->pixels) {
+        free(img);
+        Py_DECREF(arr);
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    memcpy(img->pixels, PyArray_DATA(arr), byte_size);
+    img->width = width;
+    img->height = height;
+    img->channels = channels;
+
+    Py_DECREF(arr);
+    return img;
+}
+
+/* Helper: wrap a CIMGImage* into a Python cimg or cimgb object */
+static PyObject *cimg_wrap_image(CIMGImage *img, int binary, const char *filename)
+{
+    if (!img) {
+        return NULL;
+    }
+
+    const char *default_name = binary ? "created_image.cimgb" : "created_image.cimg";
+    char *dup = _strdup(filename ? filename : default_name);
+    if (!dup) {
+        cimg_free(img);
+        return PyErr_NoMemory();
+    }
+
+    if (binary) {
+        CIMGBObject *obj = (CIMGBObject *)CIMGBType.tp_alloc(&CIMGBType, 0);
+        if (!obj) {
+            free(dup);
+            cimg_free(img);
+            return NULL;
+        }
+        obj->image = img;
+        obj->filename = dup;
+        return (PyObject *)obj;
+    } else {
+        CIMGObject *obj = (CIMGObject *)CIMGType.tp_alloc(&CIMGType, 0);
+        if (!obj) {
+            free(dup);
+            cimg_free(img);
+            return NULL;
+        }
+        obj->image = img;
+        obj->filename = dup;
+        return (PyObject *)obj;
+    }
+}
+
+/* cimg.from_array(arr, binary=True, filename=None) -> cimg | cimgb */
+static PyObject *cimg_from_array(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    PyObject *arr_obj;
+    int binary = 1;
+    const char *filename = NULL;
+    static char *kwlist[] = {"arr", "binary", "filename", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|pz", kwlist, &arr_obj, &binary, &filename)) {
+        return NULL;
+    }
+
+    CIMGImage *img = cimg_image_from_ndarray(arr_obj);
+    if (!img) {
+        return NULL;
+    }
+
+    return cimg_wrap_image(img, binary, filename);
+}
+
+/* cimg.from_pil(image, binary=True, filename=None) -> cimg | cimgb */
+static PyObject *cimg_from_pil(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    PyObject *pil_img;
+    int binary = 1;
+    const char *filename = NULL;
+    static char *kwlist[] = {"image", "binary", "filename", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|pz", kwlist, &pil_img, &binary, &filename)) {
+        return NULL;
+    }
+
+    PyObject *mode_obj = PyObject_GetAttrString(pil_img, "mode");
+    if (!mode_obj) {
+        return NULL;
+    }
+
+    const char *mode = PyUnicode_AsUTF8(mode_obj);
+    PyObject *converted = NULL;
+
+    if (mode && (strcmp(mode, "RGB") == 0 || strcmp(mode, "RGBA") == 0)) {
+        Py_INCREF(pil_img);
+        converted = pil_img;
+    } else {
+        int has_alpha = (mode && (strchr(mode, 'A') != NULL || strcmp(mode, "P") == 0));
+        converted = PyObject_CallMethod(pil_img, "convert", "s", has_alpha ? "RGBA" : "RGB");
+    }
+    Py_DECREF(mode_obj);
+
+    if (!converted) {
+        return NULL;
+    }
+
+    PyObject *np_mod = PyImport_ImportModule("numpy");
+    if (!np_mod) {
+        Py_DECREF(converted);
+        return NULL;
+    }
+
+    PyObject *arr_obj = PyObject_CallMethod(np_mod, "asarray", "O", converted);
+    Py_DECREF(np_mod);
+    Py_DECREF(converted);
+    if (!arr_obj) {
+        return NULL;
+    }
+
+    CIMGImage *img = cimg_image_from_ndarray(arr_obj);
+    Py_DECREF(arr_obj);
+    if (!img) {
+        return NULL;
+    }
+
+    return cimg_wrap_image(img, binary, filename);
+}
+
+/* cimg.from_pyg(surface, binary=True, filename=None) -> cimg | cimgb */
+static PyObject *cimg_from_pyg(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    PyObject *surface;
+    int binary = 1;
+    const char *filename = NULL;
+    static char *kwlist[] = {"surface", "binary", "filename", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|pz", kwlist, &surface, &binary, &filename)) {
+        return NULL;
+    }
+
+    PyObject *pygame_img = PyImport_ImportModule("pygame.image");
+    if (!pygame_img) {
+        return NULL;
+    }
+
+    PyObject *masks = PyObject_CallMethod(surface, "get_masks", NULL);
+    if (!masks) {
+        Py_DECREF(pygame_img);
+        return NULL;
+    }
+    PyObject *amask_obj = PySequence_GetItem(masks, 3);
+    Py_DECREF(masks);
+    long amask = amask_obj ? PyLong_AsLong(amask_obj) : 0;
+    Py_XDECREF(amask_obj);
+
+    const char *fmt = (amask != 0) ? "RGBA" : "RGB";
+    int channels = (amask != 0) ? 4 : 3;
+
+    PyObject *size_tuple = PyObject_CallMethod(surface, "get_size", NULL);
+    if (!size_tuple) {
+        Py_DECREF(pygame_img);
+        return NULL;
+    }
+    uint32_t width  = (uint32_t)PyLong_AsUnsignedLong(PyTuple_GET_ITEM(size_tuple, 0));
+    uint32_t height = (uint32_t)PyLong_AsUnsignedLong(PyTuple_GET_ITEM(size_tuple, 1));
+    Py_DECREF(size_tuple);
+
+    PyObject *raw_bytes = PyObject_CallMethod(pygame_img, "tobytes", "Os", surface, fmt);
+    Py_DECREF(pygame_img);
+    if (!raw_bytes) {
+        return NULL;
+    }
+
+    char *buf = NULL;
+    Py_ssize_t len = 0;
+    if (PyBytes_AsStringAndSize(raw_bytes, &buf, &len) < 0) {
+        Py_DECREF(raw_bytes);
+        return NULL;
+    }
+
+    CIMGImage *img = (CIMGImage *)malloc(sizeof(CIMGImage));
+    if (!img) {
+        Py_DECREF(raw_bytes);
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    img->pixels = (uint8_t *)malloc((size_t)len);
+    if (!img->pixels) {
+        free(img);
+        Py_DECREF(raw_bytes);
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    memcpy(img->pixels, buf, (size_t)len);
+    img->width = width;
+    img->height = height;
+    img->channels = (uint8_t)channels;
+
+    Py_DECREF(raw_bytes);
+    return cimg_wrap_image(img, binary, filename);
+}
+
+/* cimg.save(image, filename=None) -> None */
+static PyObject *cimg_save(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    PyObject *img_obj;
+    const char *filename = NULL;
+    static char *kwlist[] = {"image", "filename", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|z", kwlist, &img_obj, &filename)) {
+        return NULL;
+    }
+
+    if (PyObject_TypeCheck(img_obj, &CIMGType)) {
+        CIMGObject *cobj = (CIMGObject *)img_obj;
+        if (!cobj->image) {
+            PyErr_SetString(PyExc_ValueError, "cimg object has no image data");
+            return NULL;
+        }
+
+        const char *target = filename ? filename : cobj->filename;
+        if (!target) {
+            PyErr_SetString(PyExc_ValueError, "filename is required for in-memory cimg object");
+            return NULL;
+        }
+
+        cimg_data out = {0};
+        if (!cimg_compress(cobj->image, &out)) {
+            PyErr_SetString(PyExc_RuntimeError, "failed to compress CIMG image");
+            return NULL;
+        }
+
+        int ok = cimg_write_data(target, &out);
+        cimg_data_free(&out);
+
+        if (!ok) {
+            PyErr_SetString(PyExc_OSError, "failed to write CIMG file");
+            return NULL;
+        }
+
+        if (filename) {
+            char *dup = _strdup(filename);
+            if (dup) {
+                free(cobj->filename);
+                cobj->filename = dup;
+            }
+        }
+
+        Py_RETURN_NONE;
+    }
+
+    if (PyObject_TypeCheck(img_obj, &CIMGBType)) {
+        CIMGBObject *bobj = (CIMGBObject *)img_obj;
+        if (!bobj->image) {
+            PyErr_SetString(PyExc_ValueError, "cimgb object has no image data");
+            return NULL;
+        }
+
+        const char *target = filename ? filename : bobj->filename;
+        if (!target) {
+            PyErr_SetString(PyExc_ValueError, "filename is required for in-memory cimgb object");
+            return NULL;
+        }
+
+        if (!cimgb_write(target, bobj->image)) {
+            PyErr_SetString(PyExc_OSError, "failed to write CIMGB file");
+            return NULL;
+        }
+
+        if (filename) {
+            char *dup = _strdup(filename);
+            if (dup) {
+                free(bobj->filename);
+                bobj->filename = dup;
+            }
+        }
+
+        Py_RETURN_NONE;
+    }
+
+    PyErr_SetString(PyExc_TypeError, "expected a cimg or cimgb object");
+    return NULL;
+}
 
 static struct PyModuleDef cimg_module = {
     PyModuleDef_HEAD_INIT,

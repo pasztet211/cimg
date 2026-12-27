@@ -7,7 +7,7 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
 * **`.cimg` (Open / Text):** Pure Unicode representation that can be read, inspected, or hand-written directly in Notepad.
 
 ```cimg
-!!!,!!!+ņł!Ń/Ņ"ł!Ń3Ņ"!"ł!Ń&Ņ"!ł"Ń"Ņł!Ń/Ņ"!ł!ł"Ń"Ņł!Ń-Ņ"!Ń"Ņ"!Ń$Ņ"ł!ł!Ń)ŅŇ
+!!!,!!!+$ņł!Ń/Ņ"ł!Ń3Ņ"!"ł!Ń&Ņ"!ł"Ń"Ņł!Ń/Ņ"!ł!ł"Ń"Ņł!Ń-Ņ"!Ń"Ņ"!Ń$Ņ"ł!ł!Ń)ŅŇ
 ```
 
 * **`.cimgb` (Closed / Binary):** The exact same stream passed through **XOR + zstd(level 9)** into raw bytes.
@@ -41,15 +41,39 @@ A minimalist, lossless RGB image format and viewer written in **C** (with a **CP
 
 ## Usage (`cimg.exe`)
 
-### View an Image
+### View an Image [^first]
 Open any `.cimg` or `.cimgb` file directly (or set `cimg.exe` as your default Windows program for both extensions):
 ```bash
-cimg.exe <filename.cimg|filename.cimgb>
+./cimg.exe <filename.cimg|filename.cimgb>
 ```
 
-### Convert from PNG
+### Convert from PNG [^first]
 Convert a PNG into either the Unicode text format or compressed binary format:
 ```bash
-cimg.exe <filename.png> --cimg
-cimg.exe <filename.png> --cimgb
+./cimg.exe <filename.png> --cimg
+./cimg.exe <filename.png> --cimgb
 ```
+
+## Python
+
+`cimg` includes a native **CPython C extension** (`_cimg.pyd`) backed by NumPy for fast encoding and decoding directly into pixel arrays.
+
+```python
+import cimg
+
+# Decode a .cimg or .cimgb file into a NumPy array (H, W, C)
+pixels = cimg.cimgb("examples/input.cimgb")
+
+# Encode a cimg|cimgb class object back into a .cimg or .cimgb file
+cimg.save(pixels, "output.cimgb")
+```
+
+*(Note: Swap `cimg.load` / `cimg.save` above with your exact function names from `cimg/__init__.py`.)*
+
+---
+
+# Made by
+
+Created by **[pasztet211](https://github.com)**. Licensed under the [GPL-3.0 License](LICENSE).
+
+[^first]: `.exe` and `./` are not required if you have put the .exe file in a folder included in your **PATH**
