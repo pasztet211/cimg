@@ -97,6 +97,16 @@ static int cimgb_encode_symbols(
                 bytes[pos++] = CIMGB_ESCAPE;
                 bytes[pos++] = CIMGB_ALPHA_NAUGHT;
                 continue;
+
+            case CIMG_VERTICAL_RLE_START:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_VERTICAL_RLE_START;
+                continue;
+
+            case CIMG_VERTICAL_RLE_END:
+                bytes[pos++] = CIMGB_ESCAPE;
+                bytes[pos++] = CIMGB_VERTICAL_RLE_END;
+                continue;
         }
 
         uint8_t value;
@@ -199,6 +209,13 @@ static int cimgb_decode_symbols(
             case CIMGB_ALPHA_NAUGHT:
                 symbols[symbol_count++] = CIMG_ALPHA_NAUGHT;
                 break;
+            case CIMGB_VERTICAL_RLE_START:
+                symbols[symbol_count++] = CIMG_VERTICAL_RLE_START;
+                break;
+            case CIMGB_VERTICAL_RLE_END:
+                symbols[symbol_count++] = CIMG_VERTICAL_RLE_END;
+                break;
+
             default:
                 free(symbols);
                 return 0;
@@ -300,6 +317,19 @@ int cimgb_write_character(
                 file,
                 CIMGB_ALPHA_NAUGHT
             );
+
+        case CIMG_VERTICAL_RLE_START:
+            return cimgb_write_control(
+                file,
+                CIMGB_VERTICAL_RLE_START
+            );
+
+        case CIMG_VERTICAL_RLE_END:
+            return cimgb_write_control(
+                file,
+                CIMGB_VERTICAL_RLE_END
+            );
+
     }
 
     if (!cimg_decode_character(
@@ -433,6 +463,14 @@ int cimgb_read_character(
 
         case CIMGB_ALPHA_NAUGHT:
             *character = CIMG_ALPHA_NAUGHT;
+            return 1;
+        
+        case CIMGB_VERTICAL_RLE_START:
+            *character = CIMGB_VERTICAL_RLE_START;
+            return 1;
+
+        case CIMGB_VERTICAL_RLE_END:
+            *character = CIMGB_VERTICAL_RLE_END;
             return 1;
 
         default:
@@ -828,14 +866,16 @@ static int cimgb_expand_u8_patterns(
 
             if (cimgb_match(src, src_size, i, CIMGB_REPEAT_MARKER) ||
                 cimgb_match(src, src_size, i, CIMGB_BLACK_RLE_START) ||
-                cimgb_match(src, src_size, i, CIMGB_WHITE_RLE_START)) {
+                cimgb_match(src, src_size, i, CIMGB_WHITE_RLE_START) ||
+                cimgb_match(src, src_size, i, CIMGB_VERTICAL_RLE_START)) {
 
                 uint8_t marker = src[i + 1];
                 uint8_t end_marker =
                     (marker == CIMGB_REPEAT_MARKER) ? CIMGB_COUNTER_END_MARKER :
                     (marker == CIMGB_BLACK_RLE_START) ? CIMGB_BLACK_RLE_END :
-                    CIMGB_WHITE_RLE_END;
-
+                    (marker == CIMGB_WHITE_RLE_START) ? CIMGB_WHITE_RLE_END :
+                    CIMGB_VERTICAL_RLE_END;
+                    
                 if (len + 2 > cap) {
                     cap *= 2;
                     uint8_t *tmp = realloc(buf, cap);
@@ -1030,7 +1070,10 @@ CIMGImage *cimgb_read(const char *filename)
     uint8_t *delta = malloc(pixel_bytes);
     uint8_t *is_naught = (channels == 4) ? calloc(pixel_count, 1) : NULL;
 
-    if (!image || !delta || (channels == 4 && !is_naught)) {
+    uint8_t *is_vert = calloc(pixel_count, 1);
+
+    if (!image || !delta || !is_vert || (channels == 4 && !is_naught)) {
+        free(is_vert);
         free(is_naught);
         free(delta);
         free(image);
@@ -1038,6 +1081,7 @@ CIMGImage *cimgb_read(const char *filename)
         cimgb_data_free(&decompressed);
         return NULL;
     }
+
 
     image->width = width;
     image->height = height;
@@ -1084,6 +1128,24 @@ CIMGImage *cimgb_read(const char *filename)
             }
             continue;
         }
+
+        if (cimgb_match(stream, stream_size, pos, CIMGB_VERTICAL_RLE_START)) {
+            pos += 2;
+            uint32_t repeat_count = 0;
+            if (!cimgb_read_u24_count(stream, stream_size, &pos, CIMGB_VERTICAL_RLE_END, &repeat_count)) {
+                goto fail;
+            }
+
+            size_t total = (size_t)repeat_count + 1;
+            if (out_pixel < (size_t)width || total > pixel_count - out_pixel) goto fail;
+
+            for (size_t i = 0; i < total; i++) {
+                is_vert[out_pixel] = 1;
+                out_pixel++;
+            }
+            continue;
+        }
+
 
         uint8_t pixel[4] = {0};
         uint8_t pixel_is_naught = 0;
@@ -1160,14 +1222,28 @@ CIMGImage *cimgb_read(const char *filename)
         for (size_t y = 1; y < h; y++) {
             size_t row = y * stride;
             size_t prev_row = row - stride;
+            size_t row_p = y * w;
 
-            dst[row + 0] = (uint8_t)(dst[prev_row + 0] + delta[row + 0]);
-            dst[row + 1] = (uint8_t)(dst[prev_row + 1] + delta[row + 1]);
-            dst[row + 2] = (uint8_t)(dst[prev_row + 2] + delta[row + 2]);
+            if (is_vert[row_p]) {
+                dst[row + 0] = dst[prev_row + 0];
+                dst[row + 1] = dst[prev_row + 1];
+                dst[row + 2] = dst[prev_row + 2];
+            } else {
+                dst[row + 0] = (uint8_t)(dst[prev_row + 0] + delta[row + 0]);
+                dst[row + 1] = (uint8_t)(dst[prev_row + 1] + delta[row + 1]);
+                dst[row + 2] = (uint8_t)(dst[prev_row + 2] + delta[row + 2]);
+            }
 
             for (size_t x = 1; x < w; x++) {
                 size_t off = row + x * 3;
                 size_t up_off = prev_row + x * 3;
+
+                if (is_vert[row_p + x]) {
+                    dst[off + 0] = dst[up_off + 0];
+                    dst[off + 1] = dst[up_off + 1];
+                    dst[off + 2] = dst[up_off + 2];
+                    continue;
+                }
 
                 dst[off + 0] = (uint8_t)(
                     cimgb_paeth_fast(dst[off - 3], dst[up_off + 0], dst[up_off - 3]) +
@@ -1197,6 +1273,14 @@ CIMGImage *cimgb_read(const char *filename)
                     continue;
                 }
 
+                if (is_vert[p]) {
+                    dst[off + 0] = dst[off - stride + 0];
+                    dst[off + 1] = dst[off - stride + 1];
+                    dst[off + 2] = dst[off - stride + 2];
+                    dst[off + 3] = dst[off - stride + 3];
+                    continue;
+                }
+
                 for (uint8_t c = 0; c < 4; c++) {
                     uint8_t pred;
                     if (x == 0 && y == 0) {
@@ -1218,6 +1302,7 @@ CIMGImage *cimgb_read(const char *filename)
         }
     }
 
+    free(is_vert);
     free(is_naught);
     free(delta);
     free(owned_stream);
@@ -1225,6 +1310,7 @@ CIMGImage *cimgb_read(const char *filename)
     return image;
 
 fail:
+    free(is_vert);
     free(is_naught);
     free(delta);
     free(image->pixels);

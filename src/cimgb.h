@@ -18,6 +18,8 @@
 #define CIMGB_WHITE_RLE_START     0x07
 #define CIMGB_WHITE_RLE_END       0x08
 #define CIMGB_ALPHA_NAUGHT        0x09
+#define CIMGB_VERTICAL_RLE_START  0x0A
+#define CIMGB_VERTICAL_RLE_END    0x0B
 
 int cimgb_write_character(
     FILE *file,

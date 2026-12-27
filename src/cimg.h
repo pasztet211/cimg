@@ -16,8 +16,10 @@
 #define CIMG_WHITE_RLE_START     0x014A  // Ŋ
 #define CIMG_WHITE_RLE_END       0x014B  // ŋ
 #define CIMG_ALPHA_NAUGHT        0x014C  // Ō
+#define CIMG_VERTICAL_RLE_START  0x014D  // ō
+#define CIMG_VERTICAL_RLE_END    0x014E  // Ŏ
 
-extern const uint32_t cimg_alphabet[266];
+extern const uint32_t cimg_alphabet[268];
 
 typedef struct {
     uint32_t width;

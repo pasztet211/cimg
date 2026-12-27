@@ -128,6 +128,7 @@ static uint8_t *cimg_delta_encode(
 static void cimg_delta_decode(
     const uint8_t *delta,
     const uint8_t *is_naught,
+    const uint8_t *is_vert,
     uint8_t *pixels,
     uint32_t width,
     uint32_t height,
@@ -138,7 +139,7 @@ static void cimg_delta_decode(
     size_t h = (size_t)height;
     size_t stride = w * channels;
 
-    /* Fast branch-free path for 3-channel RGB (screenshots, opaque images) */
+    /* Fast path for 3-channel RGB (screenshots, opaque images) */
     if (channels == 3) {
         /* Top-left pixel (0, 0) */
         pixels[0] = delta[0];
@@ -157,16 +158,30 @@ static void cimg_delta_decode(
         for (size_t y = 1; y < h; y++) {
             size_t row = y * stride;
             size_t prev_row = row - stride;
+            size_t row_p = y * w;
 
             /* Left edge (x = 0): up predictor only */
-            pixels[row + 0] = (uint8_t)(pixels[prev_row + 0] + delta[row + 0]);
-            pixels[row + 1] = (uint8_t)(pixels[prev_row + 1] + delta[row + 1]);
-            pixels[row + 2] = (uint8_t)(pixels[prev_row + 2] + delta[row + 2]);
+            if (is_vert && is_vert[row_p]) {
+                pixels[row + 0] = pixels[prev_row + 0];
+                pixels[row + 1] = pixels[prev_row + 1];
+                pixels[row + 2] = pixels[prev_row + 2];
+            } else {
+                pixels[row + 0] = (uint8_t)(pixels[prev_row + 0] + delta[row + 0]);
+                pixels[row + 1] = (uint8_t)(pixels[prev_row + 1] + delta[row + 1]);
+                pixels[row + 2] = (uint8_t)(pixels[prev_row + 2] + delta[row + 2]);
+            }
 
-            /* Interior (x = 1..w-1): zero boundary branches */
+            /* Interior (x = 1..w-1) */
             for (size_t x = 1; x < w; x++) {
                 size_t off = row + x * 3;
                 size_t up_off = prev_row + x * 3;
+
+                if (is_vert && is_vert[row_p + x]) {
+                    pixels[off + 0] = pixels[up_off + 0];
+                    pixels[off + 1] = pixels[up_off + 1];
+                    pixels[off + 2] = pixels[up_off + 2];
+                    continue;
+                }
 
                 pixels[off + 0] = (uint8_t)(
                     cimg_paeth(pixels[off - 3], pixels[up_off + 0], pixels[up_off - 3]) +
@@ -185,7 +200,7 @@ static void cimg_delta_decode(
         return;
     }
 
-    /* 4-channel RGBA path with CIMG_ALPHA_NAUGHT support */
+    /* 4-channel RGBA path with CIMG_ALPHA_NAUGHT & CIMG_VERTICAL_RLE support */
     for (size_t y = 0; y < h; y++) {
         for (size_t x = 0; x < w; x++) {
             size_t p = y * w + x;
@@ -196,6 +211,14 @@ static void cimg_delta_decode(
                 pixels[off + 1] = 0;
                 pixels[off + 2] = 0;
                 pixels[off + 3] = 0;
+                continue;
+            }
+
+            if (is_vert && is_vert[p]) {
+                pixels[off + 0] = pixels[off - stride + 0];
+                pixels[off + 1] = pixels[off - stride + 1];
+                pixels[off + 2] = pixels[off - stride + 2];
+                pixels[off + 3] = pixels[off - stride + 3];
                 continue;
             }
 
@@ -363,6 +386,9 @@ int cimg_compress(
     }
 
     output->size = 0;
+    size_t vert_run = 0;
+
+    output->size = 0;
 
     for (size_t pixel = 0; pixel < pixel_count; ) {
         int is_transparent =
@@ -401,6 +427,25 @@ int cimg_compress(
             run_length++;
         }
 
+        /* Measure vertical match against the row directly above */
+        size_t vert_run = 0;
+        if (pixel >= (size_t)input->width) {
+            while (pixel + vert_run < pixel_count &&
+                   vert_run <= 0xFFFFFF) {
+                if (channels == 4 &&
+                    input->pixels[(pixel + vert_run) * 4 + 3] == 0) {
+                    break;
+                }
+                if (!cimg_pixels_equal(
+                        &input->pixels[(pixel + vert_run) * channels],
+                        &input->pixels[(pixel + vert_run - input->width) * channels],
+                        channels)) {
+                    break;
+                }
+                vert_run++;
+            }
+        }
+
         int alpha_zero_delta = (channels == 3 || current[3] == 0);
 
         if (run_length > 1 &&
@@ -434,6 +479,23 @@ int cimg_compress(
                 output->data[output->size++] = encoded_count[i];
             }
             output->data[output->size++] = CIMG_WHITE_RLE_END;
+
+        } else if (vert_run >= 2 && vert_run > run_length) {
+
+            uint32_t count = (uint32_t)(vert_run - 1);
+            uint32_t encoded_count[3];
+            size_t count_size;
+
+            cimg_encode_count(count, encoded_count, &count_size);
+
+            output->data[output->size++] = CIMG_VERTICAL_RLE_START;
+            for (size_t i = 0; i < count_size; i++) {
+                output->data[output->size++] = encoded_count[i];
+            }
+            output->data[output->size++] = CIMG_VERTICAL_RLE_END;
+
+            pixel += vert_run;
+            continue;
 
         } else if (current[0] == current[1] && current[1] == current[2]) {
 
@@ -497,12 +559,14 @@ static int cimg_compress_patterns(
 
             if (tok == CIMG_REPEAT_MARKER ||
                 tok == CIMG_BLACK_RLE_START ||
-                tok == CIMG_WHITE_RLE_START) {
+                tok == CIMG_WHITE_RLE_START ||
+                tok == CIMG_VERTICAL_RLE_START) {
 
                 uint32_t end_marker =
                     (tok == CIMG_REPEAT_MARKER) ? CIMG_COUNTER_END_MARKER :
                     (tok == CIMG_BLACK_RLE_START) ? CIMG_BLACK_RLE_END :
-                    CIMG_WHITE_RLE_END;
+                    (tok == CIMG_WHITE_RLE_START) ? CIMG_WHITE_RLE_END :
+                    CIMG_VERTICAL_RLE_END;
 
                 element_end++;
                 while (element_end < (*data)->size &&
@@ -540,12 +604,14 @@ static int cimg_compress_patterns(
 
                 if (tok == CIMG_REPEAT_MARKER ||
                     tok == CIMG_BLACK_RLE_START ||
-                    tok == CIMG_WHITE_RLE_START) {
+                    tok == CIMG_WHITE_RLE_START ||
+                    tok == CIMG_VERTICAL_RLE_START) {
 
                     uint32_t end_marker =
                         (tok == CIMG_REPEAT_MARKER) ? CIMG_COUNTER_END_MARKER :
                         (tok == CIMG_BLACK_RLE_START) ? CIMG_BLACK_RLE_END :
-                        CIMG_WHITE_RLE_END;
+                        (tok == CIMG_WHITE_RLE_START) ? CIMG_WHITE_RLE_END :
+                        CIMG_VERTICAL_RLE_END;
 
                     do {
                         compressed[output++] = (*data)->data[position];
@@ -567,12 +633,14 @@ static int cimg_compress_patterns(
 
             if (tok == CIMG_REPEAT_MARKER ||
                 tok == CIMG_BLACK_RLE_START ||
-                tok == CIMG_WHITE_RLE_START) {
+                tok == CIMG_WHITE_RLE_START ||
+                tok == CIMG_VERTICAL_RLE_START) {
 
                 uint32_t end_marker =
                     (tok == CIMG_REPEAT_MARKER) ? CIMG_COUNTER_END_MARKER :
                     (tok == CIMG_BLACK_RLE_START) ? CIMG_BLACK_RLE_END :
-                    CIMG_WHITE_RLE_END;
+                    (tok == CIMG_WHITE_RLE_START) ? CIMG_WHITE_RLE_END :
+                    CIMG_VERTICAL_RLE_END;
 
                 while (element_end < (*data)->size &&
                        (*data)->data[element_end] != end_marker) {
@@ -638,12 +706,14 @@ static int cimg_decompress_patterns(
 
             if (character == CIMG_REPEAT_MARKER ||
                 character == CIMG_BLACK_RLE_START ||
-                character == CIMG_WHITE_RLE_START) {
+                character == CIMG_WHITE_RLE_START ||
+                character == CIMG_VERTICAL_RLE_START) {
 
                 uint32_t end_marker =
                     (character == CIMG_REPEAT_MARKER) ? CIMG_COUNTER_END_MARKER :
                     (character == CIMG_BLACK_RLE_START) ? CIMG_BLACK_RLE_END :
-                    CIMG_WHITE_RLE_END;
+                    (character == CIMG_WHITE_RLE_START) ? CIMG_WHITE_RLE_END :
+                    CIMG_VERTICAL_RLE_END;
 
                 output->data[output->size++] = character;
 
@@ -769,8 +839,10 @@ CIMGImage *cimg_decompress(
 
     uint8_t *delta = malloc(pixel_bytes);
     uint8_t *is_naught = (channels == 4) ? calloc(pixel_count, 1) : NULL;
+    uint8_t *is_vert = calloc(pixel_count, 1);
 
-    if (!delta || (channels == 4 && !is_naught)) {
+    if (!delta || !is_vert || (channels == 4 && !is_naught)) {
+        free(is_vert);
         free(is_naught);
         free(delta);
         free(expanded.data);
@@ -813,6 +885,28 @@ CIMGImage *cimg_decompress(
                 if (channels == 4) {
                     delta[output_pixel * 4 + 3] = 0;
                 }
+                output_pixel++;
+            }
+            continue;
+        }
+
+        if (tok == CIMG_VERTICAL_RLE_START) {
+            input_position++;
+            uint32_t repeat_count = 0;
+
+            if (!cimg_read_count(&expanded, &input_position, CIMG_VERTICAL_RLE_END, &repeat_count)) {
+                printf("ERROR: invalid vertical RLE count\n");
+                goto fail;
+            }
+
+            size_t total_count = (size_t)repeat_count + 1;
+            if (output_pixel < (size_t)width || total_count > pixel_count - output_pixel) {
+                printf("ERROR: vertical RLE out of bounds\n");
+                goto fail;
+            }
+
+            for (size_t i = 0; i < total_count; i++) {
+                is_vert[output_pixel] = 1;
                 output_pixel++;
             }
             continue;
@@ -918,14 +1012,16 @@ CIMGImage *cimg_decompress(
         goto fail;
     }
 
-    cimg_delta_decode(delta, is_naught, image->pixels, width, height, channels);
+    cimg_delta_decode(delta, is_naught, is_vert, image->pixels, width, height, channels);
 
+    free(is_vert);
     free(is_naught);
     free(expanded.data);
     free(delta);
     return image;
 
 fail:
+    free(is_vert);
     free(is_naught);
     free(expanded.data);
     free(delta);
