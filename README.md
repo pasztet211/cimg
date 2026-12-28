@@ -60,6 +60,8 @@ Convert a PNG into either the Unicode text format or compressed binary format:
 
 `cimg` includes a native **CPython C extension** (`_cimg.pyd`) in the `cimg/` folder backed by NumPy for fast encoding and decoding directly into pixel arrays.
 
+### Example usage
+
 ```python
 import cimg
 
@@ -68,6 +70,27 @@ img = cimg.cimgb("examples/input.cimgb")
 
 # Encode a NumPy array into a .cimg or .cimgb file
 cimg.from_array(img.pixel_arr, "output.cimgb")
+```
+
+### Instalation
+
+### Option 1: Prebuilt Wheel (Recommended — Windows, Python 3.13)
+Download the `.whl` from the [Releases](https://github.com) page or install directly via `pip`:
+
+```bash
+pip install https://github.com
+```
+
+### Option 2: Build from Source (Windows / Linux)
+Requires a C23 compiler (`gcc` / MinGW) and `libzstd` development headers (`libzstd-dev` on Ubuntu/Debian):
+
+```bash
+pip install git+https://github.com
+```
+
+*(Optional extras for Pillow and Pygame helpers:)*
+```bash
+pip install "cimg[all] @ git+https://github.com"
 ```
 
 ---

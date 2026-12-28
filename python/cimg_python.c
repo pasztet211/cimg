@@ -1,6 +1,6 @@
 #define PY_SSIZE_T_CLEAN
 
-#include <python3.14/Python.h>
+#include <Python.h>
 #include <stdlib.h>
 #include <numpy/arrayobject.h>
 
@@ -9,7 +9,10 @@
 #include "../src/cimgb_compress.h"
 #include "../src/cimg_compress.h"
 
-static PyObject *cimg_ucrt64_handle = NULL;
+#include <string.h>
+#ifndef _WIN32
+#define _strdup strdup
+#endif
 
 typedef struct {
     PyObject_HEAD
@@ -910,63 +913,6 @@ static PyObject *cimg_csv(PyObject *self, PyObject *args)
     return result;
 }
 
-static void cimg_add_ucrt64_dll_directory(void)
-{
-    PyObject *os_module;
-    PyObject *add_dll_directory;
-    PyObject *path;
-    PyObject *result;
-
-    os_module = PyImport_ImportModule("os");
-    if (!os_module) {
-        PyErr_Clear();
-        return;
-    }
-
-    add_dll_directory =
-        PyObject_GetAttrString(
-            os_module,
-            "add_dll_directory"
-        );
-
-    if (!add_dll_directory) {
-        PyErr_Clear();
-        Py_DECREF(os_module);
-        return;
-    }
-
-    path =
-        PyUnicode_FromString(
-            "C:\\msys64\\ucrt64\\bin"
-        );
-
-    if (!path) {
-        Py_DECREF(add_dll_directory);
-        Py_DECREF(os_module);
-        return;
-    }
-
-    result =
-        PyObject_CallOneArg(
-            add_dll_directory,
-            path
-        );
-
-    if (!result) {
-        PyErr_Clear();
-    } else {
-        /*
-         * Keep the returned os._AddedDllDirectory
-         * alive for the lifetime of the process.
-         */
-        cimg_ucrt64_handle = result;
-    }
-
-    Py_DECREF(path);
-    Py_DECREF(add_dll_directory);
-    Py_DECREF(os_module);
-}
-
 static PyObject *cimg_uni(
     CIMGObject *self,
     PyObject *args
@@ -1540,8 +1486,6 @@ static struct PyModuleDef cimg_module = {
 
 PyMODINIT_FUNC PyInit__cimg(void)
 {
-    cimg_add_ucrt64_dll_directory();
-
     import_array();
 
     PyObject *module;
