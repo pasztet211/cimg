@@ -75,22 +75,22 @@ cimg.from_array(img.pixel_arr, "output.cimgb")
 ### Instalation
 
 ### Option 1: Prebuilt Wheel (Recommended — Windows, Python 3.13)
-Download the `.whl` from the [Releases](https://github.com) page or install directly via `pip`:
+Download the `.whl` from the [Releases](https://github.com/pasztet211/cimg/releases/) page or install directly via `pip`:
 
 ```bash
-pip install https://github.com
+pip install https://github.com/pasztet211/cimg/releases/download/<current latest realese name>/cimg-<current version nr>-cp313-cp313-win_amd64.whl
 ```
 
 ### Option 2: Build from Source (Windows / Linux)
 Requires a C23 compiler (`gcc` / MinGW) and `libzstd` development headers (`libzstd-dev` on Ubuntu/Debian):
 
 ```bash
-pip install git+https://github.com
+pip install git+https://github.com/pasztet211/cimg.git
 ```
 
 *(Optional extras for Pillow and Pygame helpers:)*
 ```bash
-pip install "cimg[all] @ git+https://github.com"
+pip install "cimg[all] @ git+https://github.com/pasztet211/cimg.git"
 ```
 
 ---
