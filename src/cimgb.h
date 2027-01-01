@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#define CIMGB_MAGIC_0 0x40
+#define CIMGB_MAGIC_1 0x1A
+#define CIMGB_MAGIC_2 0x0F
+
 #define CIMGB_ESCAPE 0xFF
 
 #define CIMGB_REPEAT_MARKER       0x00

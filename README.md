@@ -14,15 +14,18 @@ A minimalist, lossless RGB/RGBA image format and viewer written in **C** (with a
 
 ## Architecture & Pipeline
 
-* **9-Byte Header:** Contains strictly `width` (`uint32`), `height` (`uint32`), `color channel count` (`uint8`)
+* **Magic and Header:**
+  * `.cimg`: 3-byte `@>F` magic followed by the encoded 9-byte `width` / `height` / channel header
+  * `.cimgb`: 3-byte `40 1A 0F` magic followed by a 9-byte raw `width` / `height` / channel header
+  * Channel byte: `0x03`/`0x04` for RGB/RGBA; `0x83`/`0x84` when YCoCg-R/RA is used.
 * **Compression Pipeline:**
-  1. 2D Paeth Spatial Predictor
-  2. Transparency Collapsing (`CIMG_ALPHA_NAUGHT`)
-  3. Vertical RLE pass
-  4. General RLE & Dedicated Black/White RLE
-  5. 2-Tier Grayscale Encoding (Single-Pixel + Pattern Grouping)
-  6. `zstd` Level 9 (`.cimgb`)
-  7. Sequential XOR Pass (`.cimgb`)
+  1. Transparency Collapsing (`CIMG_ALPHA_NAUGHT`)
+  2. Compare RGB and YCoCg-R/RA encodings and mark the smaller choice in the channel byte
+  3. 2D Paeth Spatial Predictor
+  4. Vertical RLE pass
+  5. General RLE & Dedicated Black/White RLE
+  6. 2-Tier Grayscale Encoding (Single-Pixel + Pattern Grouping)
+  7. Adaptive `.cimgb` preconditioning: compare direct ZSTD, XOR + ZSTD, and XOR + null-byte RLE + ZSTD; store the smallest result
 * **Smart Viewer:** Automatically scales images smaller than `100×100` up until both axes exceed `100px` while preserving aspect ratio (e.g., `11×10` → `110×100`).
 
 ## Benchmarks

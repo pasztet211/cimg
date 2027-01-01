@@ -62,7 +62,8 @@ static CIMGImage *cimgb_load_image(
         ((uint32_t)header[6] << 8) |
         (uint32_t)header[7];
 
-    uint8_t channels = header[8];
+    int use_ycocg = (header[8] & CIMG_YCOCG_FLAG) != 0;
+    uint8_t channels = header[8] & CIMG_CHANNEL_MASK;
 
     if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
         free(data.data);
@@ -75,11 +76,12 @@ static CIMGImage *cimgb_load_image(
     };
 
     CIMGImage *image =
-        cimg_decompress(
+        cimg_decompress_with_transform(
             &compressed,
             width,
             height,
-            channels
+            channels,
+            use_ycocg
         );
 
     free(data.data);

@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "cimg_compress.h"
 
@@ -57,6 +58,47 @@ static uint8_t cimg_paeth(uint8_t left, uint8_t up, uint8_t upper_left)
     return upper_left;
 }
 
+static inline int cimg_floor_half(int value)
+{
+    return value >= 0 ? value / 2 : -(((-value) + 1) / 2);
+}
+
+static inline int cimg_signed_byte(uint8_t value)
+{
+    int signed_value = (int)value;
+    return signed_value >= 128 ? signed_value - 256 : signed_value;
+}
+
+static inline void cimg_ycocg_to_rgb(
+    uint8_t y,
+    uint8_t co_byte,
+    uint8_t cg_byte,
+    uint8_t *r,
+    uint8_t *g,
+    uint8_t *b
+)
+{
+    uint8_t green = (uint8_t)((int)y + (int)co_byte);
+    uint8_t blue = (uint8_t)((int)green + (int)cg_byte);
+    *r = y;
+    *g = green;
+    *b = blue;
+}
+
+static inline void cimg_rgb_to_ycocg(
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t *y,
+    uint8_t *co,
+    uint8_t *cg
+)
+{
+    *y = r;
+    *co = (uint8_t)((int)g - (int)r);
+    *cg = (uint8_t)((int)b - (int)g);
+}
+
 static uint8_t cimg_sample_channel(
     const uint8_t *pixels,
     size_t pixel_index,
@@ -71,7 +113,8 @@ static uint8_t cimg_sample_channel(
 }
 
 static uint8_t *cimg_delta_encode(
-    const CIMGImage *input
+    const CIMGImage *input,
+    int use_ycocg
 )
 {
     size_t width = (size_t)input->width;
@@ -84,11 +127,48 @@ static uint8_t *cimg_delta_encode(
         return NULL;
     }
 
+    uint8_t *ycocg = malloc(pixel_count * channels);
+    if (!ycocg) {
+        free(delta);
+        return NULL;
+    }
+
+    for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+        size_t off = pixel * channels;
+
+        if (channels == 4 && input->pixels[off + 3] == 0) {
+            for (uint8_t c = 0; c < 4; c++) {
+                ycocg[off + c] = 0;
+            }
+            continue;
+        }
+
+        if (use_ycocg) {
+            uint8_t y, co, cg;
+            cimg_rgb_to_ycocg(
+                input->pixels[off + 0],
+                input->pixels[off + 1],
+                input->pixels[off + 2],
+                &y,
+                &co,
+                &cg
+            );
+            ycocg[off + 0] = y;
+            ycocg[off + 1] = co;
+            ycocg[off + 2] = cg;
+            if (channels == 4) {
+                ycocg[off + 3] = input->pixels[off + 3];
+            }
+        } else {
+            memcpy(&ycocg[off], &input->pixels[off], channels);
+        }
+    }
+
     for (size_t y = 0; y < height; y++) {
         for (size_t x = 0; x < width; x++) {
             size_t pixel = y * width + x;
 
-            if (channels == 4 && input->pixels[pixel * 4 + 3] == 0) {
+            if (channels == 4 && ycocg[pixel * 4 + 3] == 0) {
                 for (uint8_t c = 0; c < 4; c++) {
                     delta[pixel * 4 + c] = 0;
                 }
@@ -96,24 +176,24 @@ static uint8_t *cimg_delta_encode(
             }
 
             for (uint8_t c = 0; c < channels; c++) {
-                uint8_t current = input->pixels[pixel * channels + c];
+                uint8_t current = ycocg[pixel * channels + c];
                 uint8_t prediction;
 
                 if (x == 0 && y == 0) {
                     prediction = 0;
                 } else if (x == 0) {
                     prediction = cimg_sample_channel(
-                        input->pixels, (y - 1) * width, channels, c);
+                        ycocg, (y - 1) * width, channels, c);
                 } else if (y == 0) {
                     prediction = cimg_sample_channel(
-                        input->pixels, y * width + (x - 1), channels, c);
+                        ycocg, y * width + (x - 1), channels, c);
                 } else {
                     uint8_t left = cimg_sample_channel(
-                        input->pixels, y * width + (x - 1), channels, c);
+                        ycocg, y * width + (x - 1), channels, c);
                     uint8_t up = cimg_sample_channel(
-                        input->pixels, (y - 1) * width + x, channels, c);
+                        ycocg, (y - 1) * width + x, channels, c);
                     uint8_t upper_left = cimg_sample_channel(
-                        input->pixels, (y - 1) * width + (x - 1), channels, c);
+                        ycocg, (y - 1) * width + (x - 1), channels, c);
                     prediction = cimg_paeth(left, up, upper_left);
                 }
 
@@ -122,6 +202,7 @@ static uint8_t *cimg_delta_encode(
         }
     }
 
+    free(ycocg);
     return delta;
 }
 
@@ -132,7 +213,8 @@ static void cimg_delta_decode(
     uint8_t *pixels,
     uint32_t width,
     uint32_t height,
-    uint8_t channels
+    uint8_t channels,
+    int use_ycocg
 )
 {
     size_t w = (size_t)width;
@@ -197,6 +279,24 @@ static void cimg_delta_decode(
                 );
             }
         }
+
+        if (use_ycocg) {
+            for (size_t pixel = 0; pixel < w * h; pixel++) {
+                size_t off = pixel * 3;
+                uint8_t r, g, b;
+                cimg_ycocg_to_rgb(
+                    pixels[off + 0],
+                    pixels[off + 1],
+                    pixels[off + 2],
+                    &r,
+                    &g,
+                    &b
+                );
+                pixels[off + 0] = r;
+                pixels[off + 1] = g;
+                pixels[off + 2] = b;
+            }
+        }
         return;
     }
 
@@ -239,6 +339,27 @@ static void cimg_delta_decode(
                 }
                 pixels[off + c] = (uint8_t)(pred + delta[off + c]);
             }
+        }
+    }
+
+    if (use_ycocg) {
+        for (size_t pixel = 0; pixel < w * h; pixel++) {
+            size_t off = pixel * 4;
+            if (is_naught && is_naught[pixel]) {
+                continue;
+            }
+            uint8_t r, g, b;
+            cimg_ycocg_to_rgb(
+                pixels[off + 0],
+                pixels[off + 1],
+                pixels[off + 2],
+                &r,
+                &g,
+                &b
+            );
+            pixels[off + 0] = r;
+            pixels[off + 1] = g;
+            pixels[off + 2] = b;
         }
     }
 }
@@ -304,8 +425,9 @@ static void cimg_emit_repeat(
     output->data[output->size++] = CIMG_COUNTER_END_MARKER;
 }
 
-int cimg_compress(
+int cimg_compress_with_transform(
     const CIMGImage *input,
+    int use_ycocg,
     cimg_data *output
 )
 {
@@ -321,15 +443,38 @@ int cimg_compress(
         return 0;
     }
 
+    CIMGImage collapsed = *input;
+    uint8_t *collapsed_pixels = NULL;
+
+    if (channels == 4) {
+        collapsed_pixels = malloc(pixel_count * 4);
+        if (!collapsed_pixels) {
+            return 0;
+        }
+
+        memcpy(collapsed_pixels, input->pixels, pixel_count * 4);
+        for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+            size_t off = pixel * 4;
+            if (collapsed_pixels[off + 3] == 0) {
+                collapsed_pixels[off + 0] = 0;
+                collapsed_pixels[off + 1] = 0;
+                collapsed_pixels[off + 2] = 0;
+            }
+        }
+        collapsed.pixels = collapsed_pixels;
+    }
+
+    const CIMGImage *source = channels == 4 ? &collapsed : input;
+
     /*
-     * Check for a solid image (treating any alpha == 0 pixels as equal).
+     * Alpha collapsing happens before solid detection, YCoCg-RA, and Paeth.
      */
     int solid = 1;
-    const uint8_t *first_pixel = &input->pixels[0];
+    const uint8_t *first_pixel = &source->pixels[0];
     int first_transparent = (channels == 4 && first_pixel[3] == 0);
 
     for (size_t pixel = 1; pixel < pixel_count; pixel++) {
-        const uint8_t *p = &input->pixels[pixel * channels];
+        const uint8_t *p = &source->pixels[pixel * channels];
         int p_transparent = (channels == 4 && p[3] == 0);
 
         if (first_transparent || p_transparent) {
@@ -346,6 +491,7 @@ int cimg_compress(
     if (solid) {
         output->data = malloc(5 * sizeof(uint32_t));
         if (!output->data) {
+            free(collapsed_pixels);
             return 0;
         }
 
@@ -364,17 +510,37 @@ int cimg_compress(
                 output->data[output->size++] = cimg_alphabet[first_pixel[3]];
             }
         } else {
-            /* Normal solid RGB or RGBA image */
-            for (uint8_t c = 0; c < channels; c++) {
-                output->data[output->size++] = cimg_alphabet[first_pixel[c]];
+            if (use_ycocg) {
+                uint8_t y, co, cg;
+                cimg_rgb_to_ycocg(
+                    first_pixel[0],
+                    first_pixel[1],
+                    first_pixel[2],
+                    &y,
+                    &co,
+                    &cg
+                );
+                output->data[output->size++] = cimg_alphabet[y];
+                output->data[output->size++] = cimg_alphabet[co];
+                output->data[output->size++] = cimg_alphabet[cg];
+            } else {
+                for (uint8_t c = 0; c < 3; c++) {
+                    output->data[output->size++] =
+                        cimg_alphabet[first_pixel[c]];
+                }
+            }
+            if (channels == 4) {
+                output->data[output->size++] = cimg_alphabet[first_pixel[3]];
             }
         }
 
+        free(collapsed_pixels);
         return 1;
     }
 
-    uint8_t *delta = cimg_delta_encode(input);
+    uint8_t *delta = cimg_delta_encode(source, use_ycocg);
     if (!delta) {
+        free(collapsed_pixels);
         return 0;
     }
 
@@ -382,6 +548,7 @@ int cimg_compress(
     output->data = malloc(max_size * sizeof(uint32_t));
     if (!output->data) {
         free(delta);
+        free(collapsed_pixels);
         return 0;
     }
 
@@ -392,13 +559,13 @@ int cimg_compress(
 
     for (size_t pixel = 0; pixel < pixel_count; ) {
         int is_transparent =
-            (channels == 4 && input->pixels[pixel * 4 + 3] == 0);
+            (channels == 4 && source->pixels[pixel * 4 + 3] == 0);
 
         if (is_transparent) {
             size_t run_length = 1;
             while (pixel + run_length < pixel_count &&
                    run_length <= 0xFFFFFF &&
-                   input->pixels[(pixel + run_length) * 4 + 3] == 0) {
+                   source->pixels[(pixel + run_length) * 4 + 3] == 0) {
                 run_length++;
             }
 
@@ -415,7 +582,7 @@ int cimg_compress(
         while (pixel + run_length < pixel_count &&
                run_length <= 0xFFFFFF) {
             if (channels == 4 &&
-                input->pixels[(pixel + run_length) * 4 + 3] == 0) {
+                source->pixels[(pixel + run_length) * 4 + 3] == 0) {
                 break;
             }
             if (!cimg_pixels_equal(
@@ -429,16 +596,16 @@ int cimg_compress(
 
         /* Measure vertical match against the row directly above */
         size_t vert_run = 0;
-        if (pixel >= (size_t)input->width) {
+        if (pixel >= (size_t)source->width) {
             while (pixel + vert_run < pixel_count &&
                    vert_run <= 0xFFFFFF) {
                 if (channels == 4 &&
-                    input->pixels[(pixel + vert_run) * 4 + 3] == 0) {
+                    source->pixels[(pixel + vert_run) * 4 + 3] == 0) {
                     break;
                 }
                 if (!cimg_pixels_equal(
-                        &input->pixels[(pixel + vert_run) * channels],
-                        &input->pixels[(pixel + vert_run - input->width) * channels],
+                        &source->pixels[(pixel + vert_run) * channels],
+                        &source->pixels[(pixel + vert_run - source->width) * channels],
                         channels)) {
                     break;
                 }
@@ -524,10 +691,20 @@ int cimg_compress(
         free(data->data);
         data->data = NULL;
         data->size = 0;
+        free(collapsed_pixels);
         return 0;
     }
 
+    free(collapsed_pixels);
     return 1;
+}
+
+int cimg_compress(
+    const CIMGImage *input,
+    cimg_data *output
+)
+{
+    return cimg_compress_with_transform(input, 1, output);
 }
 
 static int cimg_compress_patterns(
@@ -738,11 +915,12 @@ static int cimg_decompress_patterns(
     return 1;
 }
 
-CIMGImage *cimg_decompress(
+CIMGImage *cimg_decompress_with_transform(
     const cimg_data *input,
     uint32_t width,
     uint32_t height,
-    uint8_t channels
+    uint8_t channels,
+    int use_ycocg
 )
 {
     if (!input || width == 0 || height == 0 ||
@@ -816,9 +994,17 @@ CIMGImage *cimg_decompress(
                 }
             }
 
+            uint8_t r = pixel[0], g = pixel[1], b = pixel[2];
+            if (use_ycocg) {
+                cimg_ycocg_to_rgb(pixel[0], pixel[1], pixel[2], &r, &g, &b);
+            }
+
             for (size_t p = 0; p < pixel_count; p++) {
-                for (uint8_t c = 0; c < channels; c++) {
-                    image->pixels[p * channels + c] = pixel[c];
+                image->pixels[p * channels + 0] = r;
+                image->pixels[p * channels + 1] = g;
+                image->pixels[p * channels + 2] = b;
+                if (channels == 4) {
+                    image->pixels[p * 4 + 3] = pixel[3];
                 }
             }
             return image;
@@ -1012,7 +1198,16 @@ CIMGImage *cimg_decompress(
         goto fail;
     }
 
-    cimg_delta_decode(delta, is_naught, is_vert, image->pixels, width, height, channels);
+    cimg_delta_decode(
+        delta,
+        is_naught,
+        is_vert,
+        image->pixels,
+        width,
+        height,
+        channels,
+        use_ycocg
+    );
 
     free(is_vert);
     free(is_naught);
@@ -1028,4 +1223,20 @@ fail:
     free(image->pixels);
     free(image);
     return NULL;
+}
+
+CIMGImage *cimg_decompress(
+    const cimg_data *input,
+    uint32_t width,
+    uint32_t height,
+    uint8_t channels
+)
+{
+    return cimg_decompress_with_transform(
+        input,
+        width,
+        height,
+        channels,
+        1
+    );
 }

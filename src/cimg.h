@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#define CIMG_MAGIC_0 0x40
+#define CIMG_MAGIC_1 0x3E
+#define CIMG_MAGIC_2 0x46
+
+#define CIMG_CHANNEL_MASK 0x7F
+#define CIMG_YCOCG_FLAG   0x80
+
 /* CIMG compression markers */
 
 #define CIMG_REPEAT_MARKER       0x0143  // Ń

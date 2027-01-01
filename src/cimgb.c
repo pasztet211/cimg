@@ -478,6 +478,29 @@ int cimgb_read_character(
     }
 }
 
+static int cimgb_compress_image_candidate(
+    const CIMGImage *image,
+    int use_ycocg,
+    cimgb_data *binary
+)
+{
+    cimg_data compressed = {0};
+    cimgb_data encoded = {0};
+
+    if (!cimg_compress_with_transform(image, use_ycocg, &compressed)) {
+        return 0;
+    }
+    if (!cimgb_encode_symbols(compressed.data, compressed.size, &encoded)) {
+        cimg_data_free(&compressed);
+        return 0;
+    }
+    cimg_data_free(&compressed);
+
+    int success = cimgb_compress(encoded.data, encoded.size, binary);
+    cimgb_data_free(&encoded);
+    return success;
+}
+
 int cimgb_write(
     const char *filename,
     const CIMGImage *image
@@ -488,76 +511,54 @@ int cimgb_write(
         return 0;
     }
 
-    FILE *file = fopen(filename, "wb");
-    if (!file) {
+    cimgb_data rgb = {0}, ycocg = {0};
+    if (!cimgb_compress_image_candidate(image, 0, &rgb) ||
+        !cimgb_compress_image_candidate(image, 1, &ycocg)) {
+        cimgb_data_free(&rgb);
+        cimgb_data_free(&ycocg);
         return 0;
     }
 
-    /*
-     * Write width, height, and channel count as 9 raw bytes.
-     */
+    int use_ycocg = ycocg.size < rgb.size;
+    cimgb_data *selected = use_ycocg ? &ycocg : &rgb;
+
+    FILE *file = fopen(filename, "wb");
+    if (!file) {
+        cimgb_data_free(&rgb);
+        cimgb_data_free(&ycocg);
+        return 0;
+    }
+
+    const uint8_t magic[3] = {
+        CIMGB_MAGIC_0,
+        CIMGB_MAGIC_1,
+        CIMGB_MAGIC_2
+    };
     uint8_t header[9] = {
         (uint8_t)(image->width >> 24),
         (uint8_t)(image->width >> 16),
         (uint8_t)(image->width >> 8),
         (uint8_t)image->width,
-
         (uint8_t)(image->height >> 24),
         (uint8_t)(image->height >> 16),
         (uint8_t)(image->height >> 8),
         (uint8_t)image->height,
-
-        image->channels
+        (uint8_t)(image->channels |
+            (use_ycocg ? CIMG_YCOCG_FLAG : 0))
     };
 
-    if (fwrite(header, 1, 9, file) != 9) {
-        fclose(file);
-        return 0;
+    int success =
+        fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
+        fwrite(header, 1, sizeof(header), file) == sizeof(header) &&
+        fwrite(selected->data, 1, selected->size, file) == selected->size;
+
+    if (!success) {
+        printf("ERROR: failed to write CIMGB file\n");
     }
-
-    cimg_data compressed = {0};
-    printf("Compressing pixel data...\n");
-
-    if (!cimg_compress(image, &compressed)) {
-        fclose(file);
-        return 0;
-    }
-
-    printf("Compressed to %zu Unicode symbols.\n", compressed.size);
-
-    cimgb_data encoded = {0};
-
-    if (!cimgb_encode_symbols(compressed.data, compressed.size, &encoded)) {
-        printf("ERROR: failed to encode pixel data\n");
-        free(compressed.data);
-        fclose(file);
-        return 0;
-    }
-
-    cimgb_data binary = {0};
-
-    if (!cimgb_compress(encoded.data, encoded.size, &binary)) {
-        printf("ERROR: cimgb_compress failed (encoded.size=%zu)\n", encoded.size);
-        cimgb_data_free(&encoded);
-        free(compressed.data);
-        fclose(file);
-        return 0;
-    }
-
-    if (fwrite(binary.data, 1, binary.size, file) != binary.size) {
-        cimgb_data_free(&binary);
-        cimgb_data_free(&encoded);
-        free(compressed.data);
-        fclose(file);
-        return 0;
-    }
-
-    cimgb_data_free(&binary);
-    cimgb_data_free(&encoded);
-    free(compressed.data);
     fclose(file);
-
-    return 1;
+    cimgb_data_free(&rgb);
+    cimgb_data_free(&ycocg);
+    return success;
 }
 
 int cimgb_encode(
@@ -571,6 +572,17 @@ int cimgb_encode(
 
     FILE *file = fopen(filename, "wb");
     if (!file) {
+        return 0;
+    }
+
+    uint8_t magic[3] = {
+        CIMGB_MAGIC_0,
+        CIMGB_MAGIC_1,
+        CIMGB_MAGIC_2
+    };
+
+    if (fwrite(magic, 1, 3, file) != 3) {
+        fclose(file);
         return 0;
     }
 
@@ -639,9 +651,14 @@ int cimgb_decode(
         return 0;
     }
 
+    uint8_t magic[3];
     uint8_t header[9];
 
-    if (fread(header, 1, 9, file) != 9) {
+    if (fread(magic, 1, 3, file) != 3 ||
+        magic[0] != CIMGB_MAGIC_0 ||
+        magic[1] != CIMGB_MAGIC_1 ||
+        magic[2] != CIMGB_MAGIC_2 ||
+        fread(header, 1, 9, file) != 9) {
         fclose(file);
         return 0;
     }
@@ -653,12 +670,12 @@ int cimgb_decode(
 
     long file_size = ftell(file);
 
-    if (file_size < 9 || fseek(file, 9, SEEK_SET) != 0) {
+    if (file_size < 12 || fseek(file, 12, SEEK_SET) != 0) {
         fclose(file);
         return 0;
     }
 
-    size_t payload_size = (size_t)file_size - 9;
+    size_t payload_size = (size_t)file_size - 12;
     uint8_t *payload = malloc(payload_size);
 
     if (payload_size > 0 && !payload) {
@@ -976,6 +993,20 @@ static int cimgb_expand_u8_patterns(
     return 1;
 }
 
+static inline void cimgb_ycocg_to_rgb(
+    uint8_t y,
+    uint8_t co,
+    uint8_t cg,
+    uint8_t *r,
+    uint8_t *g,
+    uint8_t *b
+)
+{
+    *r = y;
+    *g = (uint8_t)(y + co);
+    *b = (uint8_t)(*g + cg);
+}
+
 CIMGImage *cimgb_read(const char *filename)
 {
     if (!filename) return NULL;
@@ -983,8 +1014,13 @@ CIMGImage *cimgb_read(const char *filename)
     FILE *file = fopen(filename, "rb");
     if (!file) return NULL;
 
+    uint8_t magic[3];
     uint8_t header[9];
-    if (fread(header, 1, 9, file) != 9) {
+    if (fread(magic, 1, sizeof(magic), file) != sizeof(magic) ||
+        magic[0] != CIMGB_MAGIC_0 ||
+        magic[1] != CIMGB_MAGIC_1 ||
+        magic[2] != CIMGB_MAGIC_2 ||
+        fread(header, 1, sizeof(header), file) != sizeof(header)) {
         fclose(file);
         return NULL;
     }
@@ -1001,7 +1037,8 @@ CIMGImage *cimgb_read(const char *filename)
         ((uint32_t)header[6] << 8) |
         header[7];
 
-    uint8_t channels = header[8];
+    int use_ycocg = (header[8] & CIMG_YCOCG_FLAG) != 0;
+    uint8_t channels = header[8] & CIMG_CHANNEL_MASK;
 
     if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
         fclose(file);
@@ -1014,12 +1051,12 @@ CIMGImage *cimgb_read(const char *filename)
     }
 
     long file_size = ftell(file);
-    if (file_size < 9 || fseek(file, 9, SEEK_SET) != 0) {
+    if (file_size < 12 || fseek(file, 12, SEEK_SET) != 0) {
         fclose(file);
         return NULL;
     }
 
-    size_t payload_size = (size_t)file_size - 9;
+    size_t payload_size = (size_t)file_size - 12;
     uint8_t *payload = malloc(payload_size);
     if (payload_size > 0 && !payload) {
         fclose(file);
@@ -1047,7 +1084,13 @@ CIMGImage *cimgb_read(const char *filename)
         cimg_data symbols = {0};
         if (!cimgb_decode(filename, &symbols)) return NULL;
         cimg_data sub = { .data = symbols.data + 9, .size = symbols.size - 9 };
-        CIMGImage *solid = cimg_decompress(&sub, width, height, channels);
+        CIMGImage *solid = cimg_decompress_with_transform(
+            &sub,
+            width,
+            height,
+            channels,
+            use_ycocg
+        );
         free(symbols.data);
         return solid;
     }
@@ -1259,6 +1302,24 @@ CIMGImage *cimgb_read(const char *filename)
                 );
             }
         }
+
+        if (use_ycocg) {
+            for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+                size_t off = pixel * 3;
+                uint8_t r, g, b;
+                cimgb_ycocg_to_rgb(
+                    dst[off + 0],
+                    dst[off + 1],
+                    dst[off + 2],
+                    &r,
+                    &g,
+                    &b
+                );
+                dst[off + 0] = r;
+                dst[off + 1] = g;
+                dst[off + 2] = b;
+            }
+        }
     } else {
         for (size_t y = 0; y < h; y++) {
             for (size_t x = 0; x < w; x++) {
@@ -1298,6 +1359,27 @@ CIMGImage *cimgb_read(const char *filename)
                     }
                     dst[off + c] = (uint8_t)(pred + delta[off + c]);
                 }
+            }
+        }
+
+        if (use_ycocg) {
+            for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+                if (is_naught && is_naught[pixel]) {
+                    continue;
+                }
+                size_t off = pixel * 4;
+                uint8_t r, g, b;
+                cimgb_ycocg_to_rgb(
+                    dst[off + 0],
+                    dst[off + 1],
+                    dst[off + 2],
+                    &r,
+                    &g,
+                    &b
+                );
+                dst[off + 0] = r;
+                dst[off + 1] = g;
+                dst[off + 2] = b;
             }
         }
     }

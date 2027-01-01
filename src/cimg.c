@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "cimg.h"
 #include "cimg_compress.h"
@@ -297,6 +298,36 @@ void cimg_data_free(cimg_data *data)
     data->size = 0;
 }
 
+static size_t cimg_utf8_size(const cimg_data *data)
+{
+    size_t total = 0;
+
+    for (size_t i = 0; i < data->size; i++) {
+        uint8_t utf8[4];
+        size_t utf8_size = 0;
+        if (!cimg_utf8_encode(data->data[i], utf8, &utf8_size) ||
+            utf8_size > SIZE_MAX - total) {
+            return SIZE_MAX;
+        }
+        total += utf8_size;
+    }
+
+    return total;
+}
+
+static int cimg_write_symbols(FILE *file, const cimg_data *data)
+{
+    for (size_t i = 0; i < data->size; i++) {
+        uint8_t utf8[4];
+        size_t utf8_size = 0;
+        if (!cimg_utf8_encode(data->data[i], utf8, &utf8_size) ||
+            fwrite(utf8, 1, utf8_size, file) != utf8_size) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int cimg_write(
     const char *filename,
     const CIMGImage *image
@@ -307,11 +338,8 @@ int cimg_write(
         return 0;
     }
 
-    FILE *file = fopen(filename, "wb");
-    if (!file) {
-        return 0;
-    }
-
+    cimg_data rgb = {0}, ycocg = {0};
+    cimg_data rgb_header = {0}, ycocg_header = {0};
     uint8_t header[9] = {
         (uint8_t)(image->width >> 24),
         (uint8_t)(image->width >> 16),
@@ -324,56 +352,74 @@ int cimg_write(
         image->channels
     };
 
-    cimg_data encoded = {0};
-
-    if (!cimg_encode(header, 9, &encoded)) {
-        printf("ERROR: failed to encode header\n");
-        fclose(file);
+    if (!cimg_compress_with_transform(image, 0, &rgb) ||
+        !cimg_compress_with_transform(image, 1, &ycocg)) {
+        cimg_data_free(&rgb);
+        cimg_data_free(&ycocg);
         return 0;
     }
 
-    for (size_t i = 0; i < encoded.size; i++) {
-        uint8_t utf8[4];
-        size_t utf8_size = 0;
-
-        if (!cimg_utf8_encode(encoded.data[i], utf8, &utf8_size) ||
-            fwrite(utf8, 1, utf8_size, file) != utf8_size) {
-            printf("ERROR: failed to write header byte %zu\n", i);
-            cimg_data_free(&encoded);
-            fclose(file);
-            return 0;
-        }
+    if (!cimg_encode(header, 9, &rgb_header)) {
+        cimg_data_free(&rgb);
+        cimg_data_free(&ycocg);
+        return 0;
     }
-
-    cimg_data_free(&encoded);
-
-    cimg_data compressed = {0};
-    printf("Compressing pixel data...\n");
-
-    if (!cimg_compress(image, &compressed)) {
-        printf("ERROR: failed to compress pixels\n");
-        fclose(file);
+    header[8] |= CIMG_YCOCG_FLAG;
+    if (!cimg_encode(header, 9, &ycocg_header)) {
+        cimg_data_free(&rgb);
+        cimg_data_free(&ycocg);
+        cimg_data_free(&rgb_header);
         return 0;
     }
 
-    printf("Compressed to %zu Unicode symbols.\n", compressed.size);
-
-    for (size_t i = 0; i < compressed.size; i++) {
-        uint8_t utf8[4];
-        size_t utf8_size = 0;
-
-        if (!cimg_utf8_encode(compressed.data[i], utf8, &utf8_size) ||
-            fwrite(utf8, 1, utf8_size, file) != utf8_size) {
-            printf("ERROR: failed to write pixel symbol %zu\n", i);
-            cimg_data_free(&compressed);
-            fclose(file);
-            return 0;
-        }
+    size_t rgb_size = cimg_utf8_size(&rgb_header);
+    size_t rgb_pixels_size = cimg_utf8_size(&rgb);
+    size_t ycocg_size = cimg_utf8_size(&ycocg_header);
+    size_t ycocg_pixels_size = cimg_utf8_size(&ycocg);
+    if (rgb_size == SIZE_MAX || rgb_pixels_size == SIZE_MAX ||
+        ycocg_size == SIZE_MAX || ycocg_pixels_size == SIZE_MAX ||
+        rgb_pixels_size > SIZE_MAX - rgb_size ||
+        ycocg_pixels_size > SIZE_MAX - ycocg_size) {
+        cimg_data_free(&rgb);
+        cimg_data_free(&ycocg);
+        cimg_data_free(&rgb_header);
+        cimg_data_free(&ycocg_header);
+        return 0;
     }
 
-    cimg_data_free(&compressed);
+    int use_ycocg =
+        ycocg_size + ycocg_pixels_size < rgb_size + rgb_pixels_size;
+    cimg_data *selected_header = use_ycocg ? &ycocg_header : &rgb_header;
+    cimg_data *selected_pixels = use_ycocg ? &ycocg : &rgb;
+
+    FILE *file = fopen(filename, "wb");
+    if (!file) {
+        cimg_data_free(&rgb);
+        cimg_data_free(&ycocg);
+        cimg_data_free(&rgb_header);
+        cimg_data_free(&ycocg_header);
+        return 0;
+    }
+
+    const uint8_t magic[3] = {
+        CIMG_MAGIC_0,
+        CIMG_MAGIC_1,
+        CIMG_MAGIC_2
+    };
+    int success =
+        fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
+        cimg_write_symbols(file, selected_header) &&
+        cimg_write_symbols(file, selected_pixels);
+
+    if (!success) {
+        printf("ERROR: failed to write CIMG file\n");
+    }
     fclose(file);
-    return 1;
+    cimg_data_free(&rgb);
+    cimg_data_free(&ycocg);
+    cimg_data_free(&rgb_header);
+    cimg_data_free(&ycocg_header);
+    return success;
 }
 
 CIMGImage *cimg_read(
@@ -412,6 +458,14 @@ CIMGImage *cimg_read(
 
     fclose(file);
 
+    if ((size_t)file_size < 12 ||
+        file_data[0] != CIMG_MAGIC_0 ||
+        file_data[1] != CIMG_MAGIC_1 ||
+        file_data[2] != CIMG_MAGIC_2) {
+        free(file_data);
+        return NULL;
+    }
+
     uint32_t *characters = malloc((size_t)file_size * sizeof(uint32_t));
     if (!characters) {
         free(file_data);
@@ -419,7 +473,7 @@ CIMGImage *cimg_read(
     }
 
     size_t character_count = 0;
-    size_t position = 0;
+    size_t position = 3;
 
     while (position < (size_t)file_size) {
         size_t consumed;
@@ -469,7 +523,8 @@ CIMGImage *cimg_read(
         ((uint32_t)header[6] << 8) |
         header[7];
 
-    uint8_t channels = header[8];
+    int use_ycocg = (header[8] & CIMG_YCOCG_FLAG) != 0;
+    uint8_t channels = header[8] & CIMG_CHANNEL_MASK;
 
     if (width == 0 || height == 0 || (channels != 3 && channels != 4)) {
         printf("ERROR: invalid image dimensions or channel count\n");
@@ -482,7 +537,13 @@ CIMGImage *cimg_read(
         .size = character_count - 9
     };
 
-    CIMGImage *image = cimg_decompress(&compressed, width, height, channels);
+    CIMGImage *image = cimg_decompress_with_transform(
+        &compressed,
+        width,
+        height,
+        channels,
+        use_ycocg
+    );
 
     free(characters);
 
@@ -539,6 +600,17 @@ cimg_data cimg_read_data(const char *filename)
     }
 
     fclose(file);
+
+    if ((size_t)file_size < 3 ||
+        bytes[0] != CIMG_MAGIC_0 ||
+        bytes[1] != CIMG_MAGIC_1 ||
+        bytes[2] != CIMG_MAGIC_2) {
+        free(bytes);
+        return result;
+    }
+
+    memmove(bytes, bytes + 3, (size_t)file_size - 3);
+    file_size -= 3;
 
     result.data = malloc(
         (size_t)file_size * sizeof(uint32_t)

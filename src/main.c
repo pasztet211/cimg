@@ -32,14 +32,10 @@ int main(int argc, char **argv)
     // cimgb_test();
     // return 0;
 
-    if (extension &&
-        strcmp(extension, ".cimg") == 0) {
+    if (extension && strcmp(extension, ".cimg") == 0) {
 
-        if (argc >= 3 &&
-            strcmp(argv[2], "--cimgb") == 0) {
-
+        if (argc >= 3 && strcmp(argv[2], "--cimgb") == 0) {
             char output_path[1024];
-
             snprintf(
                 output_path,
                 sizeof(output_path),
@@ -49,56 +45,77 @@ int main(int argc, char **argv)
             );
 
             printf("Converting CIMG to CIMGB...\n");
-
-            cimg_data data =
-                cimg_read_data(input_path);
-
+            cimg_data data = cimg_read_data(input_path);
             if (!data.data) {
                 printf("ERROR: failed to read CIMG data\n");
                 return 1;
             }
 
-            if (!cimgb_encode(
-                    &data,
-                    output_path
-                )) {
-
+            if (!cimgb_encode(&data, output_path)) {
                 printf("ERROR: failed to encode CIMGB\n");
-
                 free(data.data);
                 return 1;
             }
 
             free(data.data);
-
             printf("CIMGB written successfully.\n");
-
             return 0;
         }
 
+        printf("Reading CIMG...\n");
+        CIMGImage *image = cimg_read(input_path);
+        if (!image) {
+            printf("ERROR: failed to read CIMG\n");
+            return 1;
+        }
+
+        printf("CIMG dimensions: %u x %u (%u channels)\n",
+               image->width, image->height, image->channels);
+        cimg_render(image);
+        cimg_free(image);
+        return 0;
+    }
+
+    if (extension && strcmp(extension, ".cimgb") == 0) {
         printf("Reading CIMGB...\n");
-
-        CIMGImage *image =
-            cimgb_read(input_path);
-
+        CIMGImage *image = cimgb_read(input_path);
         if (!image) {
             printf("ERROR: failed to read CIMGB\n");
             return 1;
         }
 
-        printf(
-            "CIMGB dimensions: %u x %u (%u channels)\n",
-            image->width,
-            image->height,
-            image->channels
-        );
+        if (argc >= 3 && strcmp(argv[2], "--cimg") == 0) {
+            char output_path[1024];
 
-        printf("Rendering...\n");
+            snprintf(
+                output_path,
+                sizeof(output_path),
+                "%.*s.cimg",
+                (int)(extension - input_path),
+                input_path
+            );
+
+            printf("Converting CIMGB to CIMG: %s\n", output_path);
+
+            if (!cimg_write(output_path, image)) {
+                printf("ERROR: failed to write CIMG\n");
+                cimg_free(image);
+                return 1;
+            }
+
+            printf("CIMG written successfully.\n");
+            cimg_free(image);
+            return 0;
+        }
+
+        printf("CIMGB dimensions: %u x %u (%u channels)\n",
+               image->width, image->height, image->channels);
         cimg_render(image);
-
         cimg_free(image);
         return 0;
     }
+
+
     /*
     * Load a normal image.
     */
