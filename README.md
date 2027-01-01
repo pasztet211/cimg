@@ -32,7 +32,6 @@ A minimalist, lossless RGB/RGBA image format and viewer written in **C** (with a
 
 ### Size:
 
-
 | Image Type | `.png` Size | `.qoi` Size | `.cimgb` Size | Reduction |
 | :--- | :---: | :---: | :---: | :---: |
 | **Chess Rook Sprite** | ~4 KB | 953 B | **600 B** | **~85% smaller than png** |
@@ -44,7 +43,6 @@ A minimalist, lossless RGB/RGBA image format and viewer written in **C** (with a
 | :--- | :---: | :---: | :---: |
 | **8 Chess Sprites (Total)** | 30.88 ms | 0.030 ms (`1,409.4 MB/s`) | **0.516 ms (`82.0 MB/s`)** |
 | **Fullscreen Screenshot (`6.21 MB` raw)** | — | 9.84 ms (`631.5 MB/s`) | **71.48 ms (`86.9 MB/s`)** |
-
 
 ## Usage (`cimg.exe`)
 
