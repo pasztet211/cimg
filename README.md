@@ -32,17 +32,19 @@ A minimalist, lossless RGB/RGBA image format and viewer written in **C** (with a
 
 ### Size:
 
+
 | Image Type | `.png` Size | `.qoi` Size | `.cimgb` Size | Reduction |
 | :--- | :---: | :---: | :---: | :---: |
-| **Chess Rook Sprite** | ~4 KB | 953 B | **635 B** | **~84% smaller than png** |
-| **Fullscreen Screenshot** | 2.06 MB | 2.46 MB | **1.82 MB** | **~11.6% smaller than png** |
+| **Chess Rook Sprite** | ~4 KB | 953 B | **600 B** | **~85% smaller than png** |
+| **Fullscreen Screenshot** | 2.16 MB | 2.58 MB | **1.91 MB** | **~11.6% smaller than png** |
 
 ### Speed:
 
 | Workload | `.png` (`SDL_image`) | `.qoi` [^bench] | `.cimgb` [^bench] |
 | :--- | :---: | :---: | :---: |
-| **8 Chess Sprites (Total)** | 30.88 ms | 0.352 ms (`1,893.0 MB/s`) | **0.776 ms (`94.4 MB/s`)**|
-| **Fullscreen Screenshot (`5.92 MB` raw)** | — | 10.47 ms (`566 MB/s`) | **72.08 ms (`86.6 MB/s`)** |
+| **8 Chess Sprites (Total)** | 30.88 ms | 0.030 ms (`1,409.4 MB/s`) | **0.516 ms (`82.0 MB/s`)** |
+| **Fullscreen Screenshot (`6.21 MB` raw)** | — | 9.84 ms (`631.5 MB/s`) | **71.48 ms (`86.9 MB/s`)** |
+
 
 ## Usage (`cimg.exe`)
 
